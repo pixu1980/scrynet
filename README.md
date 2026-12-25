@@ -1,0 +1,90 @@
+# tweb
+
+Clean terminal browser: fetches a page over plain HTTP, strips ads, trackers and
+anti-adblock scripts, extracts the readable content and renders it as markdown
+in an interactive TUI.
+
+## Install and run
+
+```bash
+pnpm install
+pnpm build
+pnpm link --global   # optional: exposes the `tweb` command
+```
+
+```bash
+tweb                     # restore last session or open the address bar
+tweb example.com         # open a URL directly
+tweb --export example.com  # print clean markdown to stdout
+tweb --help / --version
+```
+
+Requires Node 22+ and an interactive terminal (TTY) for browsing.
+
+## TUI keys
+
+| Key | Action |
+| --- | --- |
+| `o` | open URL bar |
+| `/` | search in page (`Enter` confirm, `n`/`N` next/prev) |
+| `j` `k` `d` `u` `g` `G` | scroll line / page / top / bottom |
+| `b` `f` | back / forward |
+| `m` | toggle bookmark |
+| `v` | bookmarks list (`1-9` opens, `Esc` closes) |
+| `t` `w` `]` `[` | new tab / close tab / next tab / prev tab |
+| `E` | export current page markdown to `<slug>.md` in cwd |
+| `1-9` | follow numbered link |
+| `?` | help, `q` or `Ctrl-C` quit |
+
+## How it works
+
+1. **Fetch** — `fetch` with a transparent `tweb/<version>` user agent, per-host
+   rate limit, timeout and disk cache. Tracking query parameters are removed
+   before the request; page JavaScript never runs.
+2. **Extract** — blocklist selectors remove ads, cookie/consent banners, social
+   widgets and chrome (`script`/`style`/`iframe`/`nav`/`footer`), then
+   `@mozilla/readability` picks the main content.
+3. **Fallback** — if extracted text is below `headless.thresholdChars` and
+   `headless.enabled` is true, the page is re-rendered in system Chrome via
+   `playwright-core` (no bundled browser), blocking images/fonts/stylesheets
+   and known tracker hosts. If Chrome is missing the HTTP result is kept with
+   a warning.
+4. **Render** — HTML becomes markdown with numbered link references; the TUI
+   wraps and styles it with a hand-written ANSI renderer. Images render inline
+   when the terminal supports kitty graphics, iTerm2 inline images or sixel;
+   otherwise they stay as `[img N: alt] URL` placeholders.
+5. **State** — XDG directories:
+   - `~/.config/tweb/config.json` (or `$XDG_CONFIG_HOME/tweb/config.json`)
+   - `~/.local/state/tweb/` — `history.json`, `bookmarks.json`, `session.json`, `cache/`
+
+## Config
+
+All fields are optional and merged over defaults:
+
+```json
+{
+  "userAgent": "tweb/0.1.0",
+  "fetch": { "timeoutMs": 15000, "rateLimitPerHostMs": 1000, "cacheTtlSeconds": 3600 },
+  "headless": { "enabled": true, "thresholdChars": 300 },
+  "blocklist": [".my-banner", "[id^='promo']"],
+  "trackingParams": ["mc_cid", "ref_*"]
+}
+```
+
+`blocklist` and `trackingParams` append to the built-in lists. Tracking params
+match exactly, or by prefix when ending in `*`.
+
+## Development
+
+```bash
+pnpm dev            # run the TUI from TypeScript sources
+pnpm test           # vitest suite
+pnpm type-check     # tsc --noEmit
+pnpm lint           # biome check
+pnpm build          # emit dist/
+```
+
+Tests cover URL sanitization, rate limiting, cache, extraction, markdown
+rendering, image protocols and sixel encoding, headless blocking and fallback
+pipeline, terminal key parsing, screen frames, state persistence, TUI state
+machine and CLI behaviour.

@@ -1,0 +1,148 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { resolveStateDir } from "../config/paths.js";
+
+export interface HistoryEntry {
+  readonly url: string;
+  readonly title: string;
+  readonly visitedAt: number;
+}
+
+export interface Bookmark {
+  readonly url: string;
+  readonly title: string;
+}
+
+export interface SessionState {
+  readonly tabs: readonly string[];
+  readonly active: number;
+}
+
+function readJson(file: string): unknown {
+  if (!existsSync(file)) {
+    return null;
+  }
+  try {
+    return JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function writeJson(file: string, value: unknown): void {
+  mkdirSync(join(file, ".."), { recursive: true });
+  writeFileSync(file, JSON.stringify(value, null, 2));
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function parseHistory(raw: unknown): HistoryEntry[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const entries: HistoryEntry[] = [];
+  for (const item of raw) {
+    if (
+      isRecord(item) &&
+      typeof item.url === "string" &&
+      typeof item.title === "string" &&
+      typeof item.visitedAt === "number"
+    ) {
+      entries.push({ url: item.url, title: item.title, visitedAt: item.visitedAt });
+    }
+  }
+  return entries;
+}
+
+/** Append a visit, collapsing consecutive duplicates and capping the list. */
+export function appendHistory(
+  entries: readonly HistoryEntry[],
+  entry: HistoryEntry,
+  max = 500,
+): HistoryEntry[] {
+  const next = [...entries];
+  const last = next[next.length - 1];
+  if (last !== undefined && last.url === entry.url) {
+    next[next.length - 1] = entry;
+  } else {
+    next.push(entry);
+  }
+  return next.slice(-max);
+}
+
+export function loadHistory(
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): HistoryEntry[] {
+  const file = join(resolveStateDir(env, home), "history.json");
+  return parseHistory(readJson(file));
+}
+
+export function saveHistory(
+  entries: readonly HistoryEntry[],
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): void {
+  writeJson(join(resolveStateDir(env, home), "history.json"), entries);
+}
+
+function parseBookmarks(raw: unknown): Bookmark[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const bookmarks: Bookmark[] = [];
+  for (const item of raw) {
+    if (isRecord(item) && typeof item.url === "string" && typeof item.title === "string") {
+      bookmarks.push({ url: item.url, title: item.title });
+    }
+  }
+  return bookmarks;
+}
+
+export function loadBookmarks(
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): Bookmark[] {
+  const file = join(resolveStateDir(env, home), "bookmarks.json");
+  return parseBookmarks(readJson(file));
+}
+
+export function saveBookmarks(
+  bookmarks: readonly Bookmark[],
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): void {
+  writeJson(join(resolveStateDir(env, home), "bookmarks.json"), bookmarks);
+}
+
+/** Add the bookmark, or remove it when the URL is already bookmarked. */
+export function toggleBookmark(bookmarks: readonly Bookmark[], entry: Bookmark): Bookmark[] {
+  if (bookmarks.some((bookmark) => bookmark.url === entry.url)) {
+    return bookmarks.filter((bookmark) => bookmark.url !== entry.url);
+  }
+  return [...bookmarks, entry];
+}
+
+export function loadSession(
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): SessionState {
+  const file = join(resolveStateDir(env, home), "session.json");
+  const raw = readJson(file);
+  if (!isRecord(raw) || !Array.isArray(raw.tabs) || typeof raw.active !== "number") {
+    return { tabs: [], active: 0 };
+  }
+  const tabs = raw.tabs.filter((tab): tab is string => typeof tab === "string");
+  return { tabs, active: Math.max(0, Math.min(raw.active, Math.max(0, tabs.length - 1))) };
+}
+
+export function saveSession(
+  session: SessionState,
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): void {
+  writeJson(join(resolveStateDir(env, home), "session.json"), session);
+}

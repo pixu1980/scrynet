@@ -1,0 +1,313 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { defaultConfig } from "../src/config/config.js";
+import type { ExtractedPage } from "../src/extract/readability.js";
+import type { LoadedPage } from "../src/fetch/pipeline.js";
+import type { ImageProtocol } from "../src/render/images.js";
+import { loadBookmarks, loadHistory } from "../src/state/state.js";
+import { App } from "../src/tui/app.js";
+
+function article(overrides: Partial<ExtractedPage> = {}): ExtractedPage {
+  return {
+    title: "Test Page",
+    html: `<p>${"content words ".repeat(80)}</p>`,
+    text: "content words ".repeat(80),
+    links: [{ index: 1, text: "next", url: "https://ex.com/next" }],
+    images: [],
+    ...overrides,
+  };
+}
+
+function makeApp(
+  overrides: {
+    loadPageImpl?: (url: string, config: unknown) => Promise<LoadedPage>;
+    fetchImageImpl?: (url: string, config: unknown) => Promise<Uint8Array>;
+    protocol?: ImageProtocol;
+    width?: number;
+    height?: number;
+  } = {},
+) {
+  const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "tweb-app-")) };
+  const loadPageImpl =
+    overrides.loadPageImpl ??
+    (async (url: string): Promise<LoadedPage> => ({
+      url,
+      article: article(),
+      usedHeadless: false,
+    }));
+  const writeExport = vi.fn((_markdown: string, title: string) => `/tmp/${title}.md`);
+  const app = new App({
+    config: defaultConfig(),
+    env,
+    home: "/home/u",
+    width: overrides.width ?? 80,
+    height: overrides.height ?? 20,
+    loadPageImpl,
+    ...(overrides.fetchImageImpl === undefined ? {} : { fetchImageImpl: overrides.fetchImageImpl }),
+    protocol: overrides.protocol ?? "none",
+    now: () => 1000,
+    writeExport,
+  });
+  return { app, env, writeExport };
+}
+
+describe("App navigation and rendering", () => {
+  it("starts with one blank tab in normal mode", () => {
+    const { app } = makeApp();
+    expect(app.mode).toBe("normal");
+    expect(app.tabs).toHaveLength(1);
+    expect(app.activeTab.url).toBe("");
+    expect(app.render()).toHaveLength(20);
+  });
+
+  it("opens a URL through the address bar and renders clean content", async () => {
+    const { app } = makeApp();
+    app.handleKeys("oex.com/a?utm_source=x");
+    expect(app.mode).toBe("address");
+    expect(app.input).toBe("ex.com/a?utm_source=x");
+    app.handleKeys("\r");
+    await app.settle();
+    expect(app.mode).toBe("normal");
+    expect(app.activeTab.url).toBe("https://ex.com/a");
+    const screen = app.render();
+    expect(screen[0]?.text).toContain("https://ex.com/a");
+    expect(screen.some((row) => row.text.includes("# Test Page"))).toBe(true);
+  });
+
+  it("normalizes bare hosts before loading", async () => {
+    const seen: string[] = [];
+    const { app } = makeApp({
+      loadPageImpl: async (url) => {
+        seen.push(url);
+        return { url, article: article(), usedHeadless: false };
+      },
+    });
+    await app.openUrl("example.com/path");
+    expect(seen[0]).toBe("https://example.com/path");
+  });
+
+  it("collects history and bookmarks in the XDG state dir", async () => {
+    const { app, env } = makeApp();
+    await app.openUrl("https://ex.com/a");
+    expect(loadHistory(env, "/home/u").map((entry) => entry.url)).toEqual(["https://ex.com/a"]);
+    app.handleKeys("m");
+    expect(loadBookmarks(env, "/home/u")).toHaveLength(1);
+    app.handleKeys("m");
+    expect(loadBookmarks(env, "/home/u")).toHaveLength(0);
+  });
+
+  it("surfaces load errors in the status line without changing the tab", async () => {
+    const { app } = makeApp({
+      loadPageImpl: async () => {
+        throw new Error("boom");
+      },
+    });
+    await app.openUrl("https://ex.com/a");
+    expect(app.activeTab.url).toBe("");
+    expect(app.status).toContain("boom");
+  });
+
+  it("clamps scrolling and jumps to top and bottom", async () => {
+    const { app } = makeApp({ height: 10 });
+    await app.openUrl("https://ex.com/a");
+    expect(app.activeTab.scroll).toBe(0);
+    app.handleKeys("j");
+    expect(app.activeTab.scroll).toBe(1);
+    app.handleKeys("k");
+    expect(app.activeTab.scroll).toBe(0);
+    app.handleKeys("G");
+    const max = app.activeTab.doc.length - (10 - 3);
+    expect(app.activeTab.scroll).toBe(max);
+    expect(max).toBeGreaterThan(0);
+    app.handleKeys("g");
+    expect(app.activeTab.scroll).toBe(0);
+    app.handleKeys("\x1b[6~");
+    expect(app.activeTab.scroll).toBeGreaterThan(0);
+  });
+
+  it("returns to the previous page and forward again", async () => {
+    const { app } = makeApp({
+      loadPageImpl: async (url) => ({
+        url,
+        article: article({ title: `Title ${url}` }),
+        usedHeadless: false,
+      }),
+    });
+    await app.openUrl("https://ex.com/a");
+    await app.openUrl("https://ex.com/b");
+    expect(app.activeTab.url).toBe("https://ex.com/b");
+    app.handleKeys("b");
+    await app.settle();
+    expect(app.activeTab.url).toBe("https://ex.com/a");
+    app.handleKeys("f");
+    await app.settle();
+    expect(app.activeTab.url).toBe("https://ex.com/b");
+    app.handleKeys("f");
+    await app.settle();
+    expect(app.activeTab.url).toBe("https://ex.com/b");
+  });
+
+  it("follows a numbered link", async () => {
+    const { app } = makeApp({
+      loadPageImpl: async (url) => ({
+        url,
+        article: article({ title: `T ${url}` }),
+        usedHeadless: false,
+      }),
+    });
+    await app.openUrl("https://ex.com/a");
+    app.handleKeys("1");
+    await app.settle();
+    expect(app.activeTab.url).toBe("https://ex.com/next");
+  });
+
+  it("searches in page and cycles matches", async () => {
+    const { app } = makeApp();
+    await app.openUrl("https://ex.com/a");
+    app.handleKeys("/content");
+    expect(app.mode).toBe("search");
+    app.handleKeys("\r");
+    await app.settle();
+    expect(app.mode).toBe("normal");
+    expect(app.activeTab.matches.length).toBeGreaterThan(0);
+    expect(app.render().some((row) => row.text.includes("\x1b[1;7mcontent\x1b[0m"))).toBe(true);
+    const first = app.activeTab.matchIndex;
+    app.handleKeys("n");
+    expect(app.activeTab.matchIndex).not.toBe(first);
+    app.handleKeys("N");
+    expect(app.activeTab.matchIndex).toBe(first);
+  });
+
+  it("shows bookmarks and opens the selected one", async () => {
+    const { app } = makeApp({
+      loadPageImpl: async (url) => ({
+        url,
+        article: article({ title: `T ${url}` }),
+        usedHeadless: false,
+      }),
+    });
+    await app.openUrl("https://ex.com/one");
+    app.handleKeys("m");
+    app.handleKeys("v");
+    expect(app.mode).toBe("bookmarks");
+    const screen = app.render();
+    expect(screen.some((row) => row.text.includes("1. T https://ex.com/one"))).toBe(true);
+    app.handleKeys("\x1b");
+    expect(app.mode).toBe("normal");
+  });
+
+  it("opens tabs, switches them and closes the active one", async () => {
+    const { app } = makeApp();
+    await app.openUrl("https://ex.com/a");
+    app.handleKeys("t");
+    expect(app.tabs).toHaveLength(2);
+    expect(app.mode).toBe("address");
+    app.handleKeys("\x1b");
+    await app.openUrl("https://ex.com/b");
+    expect(app.tabs).toHaveLength(2);
+    expect(app.activeTab.url).toBe("https://ex.com/b");
+    app.handleKeys("[");
+    expect(app.activeTab.url).toBe("https://ex.com/a");
+    app.handleKeys("]");
+    expect(app.activeTab.url).toBe("https://ex.com/b");
+    app.handleKeys("w");
+    expect(app.tabs).toHaveLength(1);
+    expect(app.activeTab.url).toBe("https://ex.com/a");
+  });
+
+  it("exports the current page as markdown", async () => {
+    const { app, writeExport } = makeApp();
+    await app.openUrl("https://ex.com/a");
+    app.handleKeys("E");
+    await app.settle();
+    expect(writeExport).toHaveBeenCalled();
+    const markdown = writeExport.mock.calls[0]?.[0] ?? "";
+    expect(markdown).toContain("# Test Page");
+    expect(app.status).toContain("/tmp/Test Page.md");
+  });
+
+  it("quits on q and ctrl-c, and closes help on any key", async () => {
+    const { app } = makeApp();
+    app.handleKeys("?");
+    expect(app.mode).toBe("help");
+    app.handleKeys(" ");
+    expect(app.mode).toBe("normal");
+    app.handleKeys("q");
+    expect(app.quit).toBe(true);
+    const second = makeApp().app;
+    second.handleKeys("\x03");
+    expect(second.quit).toBe(true);
+  });
+
+  it("invokes the headless warning notice", async () => {
+    const { app } = makeApp({
+      loadPageImpl: async (url) => ({
+        url,
+        article: article(),
+        usedHeadless: false,
+        warning: "Headless fallback failed: no chrome",
+      }),
+    });
+    await app.openUrl("https://ex.com/a");
+    expect(app.status).toContain("no chrome");
+  });
+});
+
+describe("App images", () => {
+  const PNG_B64 =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+  function imageApp(
+    protocol: ImageProtocol,
+    fetchImageImpl?: (url: string) => Promise<Uint8Array>,
+  ) {
+    return makeApp({
+      protocol,
+      width: 80,
+      height: 20,
+      loadPageImpl: async (url) => ({
+        url,
+        article: article({
+          html: '<p>text</p><img src="https://ex.com/i.png" alt="pic">',
+          images: [{ index: 1, alt: "pic", url: "https://ex.com/i.png" }],
+        }),
+        usedHeadless: false,
+      }),
+      ...(fetchImageImpl === undefined
+        ? {}
+        : { fetchImageImpl: async (url: string) => fetchImageImpl(url) }),
+    });
+  }
+
+  it("loads visible images into escapes when a protocol is available", async () => {
+    const app = imageApp("kitty", async () => new Uint8Array(Buffer.from(PNG_B64, "base64"))).app;
+    await app.openUrl("https://ex.com/a");
+    const before = app.render();
+    const placeholder = before.find((row) => row.text.includes("[img 1: pic]"));
+    expect(placeholder?.text).toContain("https://ex.com/i.png");
+    await app.loadVisibleImages();
+    const row = app.render().find((row) => row.text.includes("[img 1: pic]"));
+    expect(row?.image).toContain("\x1b_Ga=T");
+  });
+
+  it("keeps the placeholder when image loading fails", async () => {
+    const app = imageApp("kitty", async () => {
+      throw new Error("offline");
+    }).app;
+    await app.openUrl("https://ex.com/a");
+    await app.loadVisibleImages();
+    const row = app.render().find((row) => row.text.includes("[img 1: pic]"));
+    expect(row?.image).toBeNull();
+    expect(row?.text).toContain("[img 1: pic]");
+  });
+
+  it("skips image fetching when the protocol is none", async () => {
+    const fetchImage = vi.fn(async () => new Uint8Array([1]));
+    const app = imageApp("none", fetchImage as unknown as (url: string) => Promise<Uint8Array>).app;
+    await app.openUrl("https://ex.com/a");
+    await app.loadVisibleImages();
+    expect(fetchImage).not.toHaveBeenCalled();
+  });
+});

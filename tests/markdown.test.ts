@@ -1,0 +1,77 @@
+import { describe, expect, it } from "vitest";
+import type { ExtractedPage } from "../src/extract/readability.js";
+import { articleToMarkdown } from "../src/render/markdown.js";
+
+const PAGE: ExtractedPage = {
+  title: "Test Page",
+  html: `
+    <article>
+      <h1>Heading One</h1>
+      <p>Hello <strong>bold</strong> and <em>italic</em> with <a href="https://ex.com/a">a link</a>.</p>
+      <ul><li>first</li><li>second</li></ul>
+      <ol><li>uno</li><li>due</li></ol>
+      <pre><code>const x = 1;</code></pre>
+      <blockquote><p>Quoted text</p></blockquote>
+      <p><img src="https://ex.com/i.png" alt="pic"></p>
+      <hr>
+    </article>`,
+  text: "filler",
+  links: [{ index: 1, text: "a link", url: "https://ex.com/a" }],
+  images: [{ index: 1, alt: "pic", url: "https://ex.com/i.png" }],
+};
+
+describe("articleToMarkdown", () => {
+  const md = articleToMarkdown(PAGE);
+
+  it("renders a level-one title and heading", () => {
+    expect(md).toContain("# Test Page");
+    expect(md).toContain("# Heading One");
+  });
+
+  it("renders inline emphasis, links with reference numbers and images", () => {
+    expect(md).toContain("Hello **bold** and *italic* with [a link][1].");
+    expect(md).toContain("![pic](https://ex.com/i.png)");
+  });
+
+  it("renders lists, code blocks, quotes and rules", () => {
+    expect(md).toContain("- first\n- second");
+    expect(md).toContain("1. uno\n2. due");
+    expect(md).toContain("```\nconst x = 1;\n```");
+    expect(md).toContain("> Quoted text");
+    expect(md).toContain("---");
+  });
+
+  it("appends the numbered link list once", () => {
+    expect(md).toContain("[a link][1]");
+    expect(md).toContain("## Links\n[1] https://ex.com/a");
+    expect(md.split("## Links").length - 1).toBe(1);
+    expect(md.split("https://ex.com/a").length - 1).toBe(1);
+  });
+
+  it("omits the link list when there are no links", () => {
+    const plain = articleToMarkdown({ ...PAGE, links: [], html: "<p>Just text</p>" });
+    expect(plain).not.toContain("## Links");
+    expect(plain).toContain("# Test Page");
+    expect(plain).toContain("Just text");
+  });
+
+  it("does not repeat the title when the first heading matches it", () => {
+    const out = articleToMarkdown({
+      ...PAGE,
+      title: "Same Title",
+      links: [],
+      html: "<h1>Same Title</h1><p>Body text</p>",
+    });
+    expect(out.split("# Same Title").length - 1).toBe(1);
+    expect(out).toContain("Body text");
+  });
+
+  it("keeps unknown absolute links inline as standard markdown", () => {
+    const out = articleToMarkdown({
+      ...PAGE,
+      links: [],
+      html: '<p>See <a href="https://other.ex/x">other</a></p>',
+    });
+    expect(out).toContain("[other](https://other.ex/x)");
+  });
+});

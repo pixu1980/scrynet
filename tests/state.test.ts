@@ -1,0 +1,61 @@
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import {
+  appendHistory,
+  loadBookmarks,
+  loadHistory,
+  saveBookmarks,
+  saveHistory,
+  toggleBookmark,
+} from "../src/state/state.js";
+
+describe("history", () => {
+  it("round-trips entries through the XDG state dir", () => {
+    const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "tweb-state-")) };
+    expect(loadHistory(env, "/home/u")).toEqual([]);
+    const entries = appendHistory([], { url: "https://ex.com/", title: "Ex", visitedAt: 1 });
+    saveHistory(entries, env, "/home/u");
+    expect(loadHistory(env, "/home/u")).toEqual(entries);
+  });
+
+  it("caps history length and de-duplicates consecutive visits", () => {
+    let entries = appendHistory([], { url: "https://a.ex/", title: "A", visitedAt: 1 });
+    entries = appendHistory(entries, { url: "https://a.ex/", title: "A2", visitedAt: 2 });
+    expect(entries).toHaveLength(1);
+    expect(entries[0]?.title).toBe("A2");
+    for (let i = 0; i < 5; i += 1) {
+      entries = appendHistory(
+        entries,
+        { url: `https://b.ex/${i}`, title: `B${i}`, visitedAt: 10 + i },
+        3,
+      );
+    }
+    expect(entries).toHaveLength(3);
+    expect(entries[2]?.url).toBe("https://b.ex/4");
+  });
+
+  it("returns an empty history for corrupt files", () => {
+    const root = mkdtempSync(join(tmpdir(), "tweb-state-"));
+    mkdirSync(join(root, "tweb"), { recursive: true });
+    writeFileSync(join(root, "tweb", "history.json"), "{oops");
+    expect(loadHistory({ XDG_STATE_HOME: root }, "/home/u")).toEqual([]);
+  });
+});
+
+describe("bookmarks", () => {
+  it("toggles bookmarks on and off by URL", () => {
+    const entry = { url: "https://ex.com/", title: "Ex" };
+    const added = toggleBookmark([], entry);
+    expect(added).toEqual([entry]);
+    expect(toggleBookmark(added, { url: "https://ex.com/", title: "Other" })).toEqual([]);
+  });
+
+  it("round-trips bookmarks", () => {
+    const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "tweb-state-")) };
+    const bookmarks = [{ url: "https://ex.com/", title: "Ex" }];
+    saveBookmarks(bookmarks, env, "/home/u");
+    expect(loadBookmarks(env, "/home/u")).toEqual(bookmarks);
+  });
+});

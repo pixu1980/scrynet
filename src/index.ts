@@ -1,0 +1,172 @@
+#!/usr/bin/env node
+import { homedir } from "node:os";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { loadConfig, type TwebConfig } from "./config/config.js";
+import { type LoadedPage, loadPage } from "./fetch/pipeline.js";
+import { detectImageProtocol } from "./render/images.js";
+import { articleToMarkdown } from "./render/markdown.js";
+import { loadSession } from "./state/state.js";
+import { App } from "./tui/app.js";
+import { runTerminal, terminalSize } from "./tui/terminal.js";
+import { VERSION } from "./version.js";
+
+export interface CliArgs {
+  readonly help: boolean;
+  readonly version: boolean;
+  readonly exportUrl: string | null;
+  readonly url: string | null;
+}
+
+export interface CliDeps {
+  readonly env?: NodeJS.ProcessEnv;
+  readonly home?: string;
+  readonly isTTY?: boolean;
+  readonly loadPageImpl?: (url: string, config: TwebConfig) => Promise<LoadedPage>;
+  readonly write?: (text: string) => void;
+  readonly writeError?: (text: string) => void;
+  readonly runTerminalImpl?: (app: App) => Promise<void>;
+}
+
+const USAGE = `Usage: tweb [options] [url]
+
+Clean terminal browser: fetch a page over HTTP, strip ads and trackers,
+extract the readable content and render it as markdown.
+
+Options:
+  --export <url>   print the cleaned markdown to stdout and exit
+  --version, -v    print the version
+  --help, -h       show this help
+
+TUI keys:
+  o open · / search (n/N next) · j/k d/u g/G scroll · b/f back/forward
+  m bookmark · v bookmarks · t new tab · w close tab · ]/[ switch tab
+  E export markdown · 1-9 follow link · ? help · q quit
+`;
+
+/** Parse process arguments; throws on unknown or incomplete options. */
+export function parseCliArgs(argv: readonly string[]): CliArgs {
+  let help = false;
+  let version = false;
+  let exportUrl: string | null = null;
+  let url: string | null = null;
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index] ?? "";
+    if (arg === "--help" || arg === "-h") {
+      help = true;
+    } else if (arg === "--version" || arg === "-v") {
+      version = true;
+    } else if (arg === "--export") {
+      const value = argv[index + 1];
+      if (value === undefined || value.startsWith("-")) {
+        throw new Error("Missing URL after --export");
+      }
+      exportUrl = value;
+      index += 1;
+    } else if (arg.startsWith("--export=")) {
+      const value = arg.slice("--export=".length);
+      if (value.length === 0) {
+        throw new Error("Missing URL after --export");
+      }
+      exportUrl = value;
+    } else if (arg.startsWith("-")) {
+      throw new Error(`Unknown option: ${arg}`);
+    } else if (url === null) {
+      url = arg;
+    } else {
+      throw new Error(`Unexpected argument: ${arg}`);
+    }
+  }
+  return { help, version, exportUrl, url };
+}
+
+/** Run the CLI; resolves with the process exit code. */
+export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promise<number> {
+  const env = deps.env ?? process.env;
+  const home = deps.home ?? homedir();
+  const write = deps.write ?? ((text: string) => process.stdout.write(text));
+  const writeError = deps.writeError ?? ((text: string) => process.stderr.write(text));
+  const loadPageImpl = deps.loadPageImpl ?? ((url, config) => loadPage(url, config));
+  const isTTY = deps.isTTY ?? process.stdout.isTTY === true;
+
+  let args: CliArgs;
+  try {
+    args = parseCliArgs(argv);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    writeError(`tweb: ${reason}\n`);
+    return 2;
+  }
+
+  if (args.help) {
+    write(USAGE);
+    return 0;
+  }
+  if (args.version) {
+    write(`${VERSION}\n`);
+    return 0;
+  }
+
+  const config = loadConfig(env, home);
+
+  if (args.exportUrl !== null) {
+    try {
+      const page = await loadPageImpl(args.exportUrl, config);
+      if (page.warning !== undefined) {
+        writeError(`tweb: warning: ${page.warning}\n`);
+      }
+      write(`${articleToMarkdown(page.article)}\n`);
+      return 0;
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      writeError(`tweb: ${reason}\n`);
+      return 1;
+    }
+  }
+
+  if (!isTTY) {
+    writeError(
+      "tweb: requires an interactive terminal for browsing. Use --export <url> for plain markdown.\n",
+    );
+    return 1;
+  }
+
+  const size = terminalSize(process.stdout.columns, process.stdout.rows);
+  const app = new App({
+    config,
+    env,
+    home,
+    width: size.cols,
+    height: size.rows,
+    loadPageImpl,
+    protocol: detectImageProtocol(env, isTTY),
+  });
+
+  if (args.url !== null) {
+    await app.openUrl(args.url);
+  } else {
+    const session = loadSession(env, home);
+    const saved = session.tabs[session.active] ?? session.tabs[0];
+    if (saved !== undefined) {
+      await app.openUrl(saved);
+    } else {
+      app.handleKeys("o");
+    }
+  }
+
+  await (deps.runTerminalImpl ?? runTerminal)(app);
+  return 0;
+}
+
+const entry = process.argv[1];
+if (entry !== undefined && resolve(entry) === fileURLToPath(import.meta.url)) {
+  runCli(process.argv.slice(2))
+    .then((code) => {
+      process.exitCode = code;
+    })
+    .catch((error: unknown) => {
+      const reason = error instanceof Error ? error.message : String(error);
+      process.stderr.write(`tweb: ${reason}\n`);
+      process.exitCode = 1;
+    });
+}

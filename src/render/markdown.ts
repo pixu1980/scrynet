@@ -1,0 +1,190 @@
+import { parseHTML } from "linkedom";
+import type { ExtractedPage } from "../extract/readability.js";
+
+const HEADING_TAGS: Record<string, number> = { H1: 1, H2: 2, H3: 3, H4: 4, H5: 5, H6: 6 };
+const CONTAINER_TAGS = new Set([
+  "BODY",
+  "DIV",
+  "SECTION",
+  "ARTICLE",
+  "MAIN",
+  "HEADER",
+  "FOOTER",
+  "FIGURE",
+]);
+
+function collapse(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+function inline(node: Node, linkIndex: Map<string, number>): string {
+  if (node.nodeType === 3) {
+    return (node.textContent ?? "").replace(/\s+/g, " ");
+  }
+  if (node.nodeType !== 1) {
+    return "";
+  }
+  const element = node as Element;
+  const tag = element.tagName.toUpperCase();
+  const children = () =>
+    Array.from(element.childNodes)
+      .map((child) => inline(child, linkIndex))
+      .join("");
+
+  if (tag === "A") {
+    const text = children().trim() || (element.textContent ?? "").trim();
+    const href = element.getAttribute("href") ?? "";
+    const index = linkIndex.get(href);
+    if (index !== undefined) {
+      return `[${text}][${index}]`;
+    }
+    return href.length > 0 ? `[${text}](${href})` : text;
+  }
+  if (tag === "STRONG" || tag === "B") {
+    return `**${children().trim()}**`;
+  }
+  if (tag === "EM" || tag === "I") {
+    return `*${children().trim()}*`;
+  }
+  if (tag === "CODE") {
+    return `\`${element.textContent ?? ""}\``;
+  }
+  if (tag === "BR") {
+    return "\n";
+  }
+  if (tag === "IMG") {
+    const alt = collapse(element.getAttribute("alt") ?? "");
+    const src = element.getAttribute("src") ?? "";
+    return src.length > 0 ? `![${alt}](${src})` : "";
+  }
+  return children();
+}
+
+function listItem(node: Node, marker: string, linkIndex: Map<string, number>, depth: number) {
+  const element = node as Element;
+  const parts: string[] = [];
+  let first = true;
+  for (const child of Array.from(element.childNodes)) {
+    if (child.nodeType === 1 && ["UL", "OL"].includes((child as Element).tagName.toUpperCase())) {
+      parts.push(blocks(child, linkIndex, depth + 1));
+      continue;
+    }
+    const text = inline(child, linkIndex).trim();
+    if (text.length === 0) {
+      continue;
+    }
+    parts.push(first ? `${marker}${text}` : text);
+    first = false;
+  }
+  const indent = "  ".repeat(depth);
+  const body = parts
+    .join("\n")
+    .split("\n")
+    .map((line) => `${indent}${line}`)
+    .join("\n");
+  return body;
+}
+
+function listBlock(element: Element, linkIndex: Map<string, number>, depth: number): string {
+  const ordered = element.tagName.toUpperCase() === "OL";
+  const items = Array.from(element.children).filter(
+    (child) => child.tagName.toUpperCase() === "LI",
+  );
+  return items
+    .map((item, position) => listItem(item, ordered ? `${position + 1}. ` : "- ", linkIndex, depth))
+    .join("\n");
+}
+
+function tableBlock(element: Element, linkIndex: Map<string, number>): string {
+  const rows: string[] = [];
+  for (const row of Array.from(element.querySelectorAll("tr"))) {
+    const cells = Array.from(row.children).map((cell) => inline(cell, linkIndex));
+    rows.push(`| ${cells.join(" | ")} |`);
+  }
+  return rows.join("\n");
+}
+
+function block(node: Node, linkIndex: Map<string, number>, depth: number): string {
+  if (node.nodeType === 3) {
+    return collapse(node.textContent ?? "");
+  }
+  if (node.nodeType !== 1) {
+    return "";
+  }
+  const element = node as Element;
+  const tag = element.tagName.toUpperCase();
+  const heading = HEADING_TAGS[tag];
+  if (heading !== undefined) {
+    return `${"#".repeat(heading)} ${inline(element, linkIndex).trim()}`;
+  }
+  if (tag === "P") {
+    return inline(element, linkIndex).trim();
+  }
+  if (tag === "HR") {
+    return "---";
+  }
+  if (tag === "PRE") {
+    const code = (element.textContent ?? "").replace(/\n+$/, "");
+    return `\`\`\`\n${code}\n\`\`\``;
+  }
+  if (tag === "BLOCKQUOTE") {
+    const inner = blocks(element, linkIndex, depth);
+    return inner
+      .split("\n")
+      .map((line) => `> ${line}`)
+      .join("\n");
+  }
+  if (tag === "UL" || tag === "OL") {
+    return listBlock(element, linkIndex, depth);
+  }
+  if (tag === "TABLE") {
+    return tableBlock(element, linkIndex);
+  }
+  if (CONTAINER_TAGS.has(tag)) {
+    return blocks(element, linkIndex, depth);
+  }
+  return inline(element, linkIndex);
+}
+
+function blocks(parent: Node, linkIndex: Map<string, number>, depth: number): string {
+  return Array.from(parent.childNodes)
+    .filter((child) => child.nodeType === 1 || (child.textContent ?? "").trim().length > 0)
+    .map((child) => block(child, linkIndex, depth))
+    .filter((part) => part.trim().length > 0)
+    .join("\n\n");
+}
+
+/** Convert an extracted page into clean markdown with numbered link references. */
+export function articleToMarkdown(page: ExtractedPage): string {
+  const linkIndex = new Map(page.links.map((link) => [link.url, link.index]));
+  const { document } = parseHTML(`<html><body>${page.html}</body></html>`);
+  const body = document.body;
+  let content = body === null ? "" : blocks(body, linkIndex, 0);
+  const title = collapse(page.title);
+  if (title.length > 0 && content.length > 0) {
+    const lines = content.split("\n");
+    const headingMatch = /^#{1,6} (.*)$/.exec(lines[0] ?? "");
+    if (
+      headingMatch !== null &&
+      collapse(headingMatch[1] ?? "").toLowerCase() === title.toLowerCase()
+    ) {
+      lines.shift();
+      while (lines[0] !== undefined && lines[0].trim() === "") {
+        lines.shift();
+      }
+      content = lines.join("\n");
+    }
+  }
+  const parts: string[] = [];
+  if (title.length > 0) {
+    parts.push(`# ${title}`);
+  }
+  if (content.length > 0) {
+    parts.push(content);
+  }
+  if (page.links.length > 0) {
+    const references = page.links.map((link) => `[${link.index}] ${link.url}`).join("\n");
+    parts.push(`## Links\n${references}`);
+  }
+  return parts.join("\n\n");
+}

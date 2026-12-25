@@ -1,0 +1,174 @@
+import { Readability } from "@mozilla/readability";
+import { parseHTML } from "linkedom";
+import { resolveLink } from "../fetch/url.js";
+import { stripElements } from "./strip.js";
+
+export interface PageLink {
+  readonly index: number;
+  readonly text: string;
+  readonly url: string;
+}
+
+export interface PageImage {
+  readonly index: number;
+  readonly alt: string;
+  readonly url: string;
+}
+
+export interface ExtractedPage {
+  readonly title: string;
+  readonly html: string;
+  readonly text: string;
+  readonly links: readonly PageLink[];
+  readonly images: readonly PageImage[];
+}
+
+function parseDocument(html: string): Document {
+  return parseHTML(html).document as unknown as Document;
+}
+
+function safeDocumentTitle(document: Document): string {
+  if (document.documentElement === null) {
+    return "";
+  }
+  return (document.title ?? "").trim();
+}
+
+function firstHeading(document: Document): string {
+  const heading = document.querySelector("h1, h2");
+  return (heading?.textContent ?? "").replace(/\s+/g, " ").trim();
+}
+
+function collectLinks(document: Document, pageUrl: string): PageLink[] {
+  const links: PageLink[] = [];
+  const seen = new Map<string, number>();
+  for (const anchor of Array.from(document.querySelectorAll("a[href]"))) {
+    const href = anchor.getAttribute("href");
+    if (href === null) {
+      continue;
+    }
+    const url = resolveLink(pageUrl, href);
+    if (url === null) {
+      continue;
+    }
+    const existing = seen.get(url);
+    if (existing !== undefined) {
+      continue;
+    }
+    const index = links.length + 1;
+    seen.set(url, index);
+    const text = (anchor.textContent ?? "").replace(/\s+/g, " ").trim();
+    links.push({ index, text: text.length > 0 ? text : url, url });
+  }
+  return links;
+}
+
+function collectImages(document: Document, pageUrl: string): PageImage[] {
+  const images: PageImage[] = [];
+  const seen = new Set<string>();
+  for (const image of Array.from(document.querySelectorAll("img"))) {
+    const src = image.getAttribute("src") ?? image.getAttribute("data-src");
+    if (src === null) {
+      continue;
+    }
+    const url = resolveLink(pageUrl, src);
+    if (url === null || seen.has(url)) {
+      continue;
+    }
+    seen.add(url);
+    const alt = (image.getAttribute("alt") ?? "").replace(/\s+/g, " ").trim();
+    images.push({ index: images.length + 1, alt, url });
+  }
+  return images;
+}
+
+/** Extract the readable main content and its links/images from an HTML page. */
+function absolutizeUrls(document: Document, pageUrl: string): void {
+  for (const anchor of Array.from(document.querySelectorAll("a[href]"))) {
+    const href = anchor.getAttribute("href");
+    if (href === null) {
+      continue;
+    }
+    const resolved = resolveLink(pageUrl, href);
+    if (resolved !== null) {
+      anchor.setAttribute("href", resolved);
+    }
+  }
+  for (const image of Array.from(document.querySelectorAll("img"))) {
+    const src = image.getAttribute("src") ?? image.getAttribute("data-src");
+    if (src === null) {
+      continue;
+    }
+    const resolved = resolveLink(pageUrl, src);
+    if (resolved !== null) {
+      image.setAttribute("src", resolved);
+    }
+  }
+}
+
+export function extractPage(
+  html: string,
+  pageUrl: string,
+  selectors: readonly string[],
+): ExtractedPage {
+  if (html.trim().length === 0) {
+    return { title: pageUrl, html: "", text: "", links: [], images: [] };
+  }
+  const document = parseDocument(html);
+  const documentTitle = safeDocumentTitle(document);
+  stripElements(document, selectors);
+
+  let contentHtml = "";
+  let title = "";
+  let text = "";
+  try {
+    const reader = new Readability(document, { charThreshold: 0, keepClasses: false });
+    const article = reader.parse();
+    if (article !== null && typeof article.content === "string") {
+      contentHtml = article.content;
+      title = (article.title ?? "").trim();
+      text = (article.textContent ?? "").trim();
+    }
+  } catch {
+    contentHtml = "";
+  }
+
+  if (contentHtml.length === 0 || text.length === 0) {
+    const body = document.documentElement === null ? null : document.body;
+    contentHtml = body?.innerHTML ?? "";
+    text = (body?.textContent ?? "").trim();
+    title = documentTitle;
+  }
+
+  let links: PageLink[] = [];
+  let images: PageImage[] = [];
+  let heading = "";
+  if (contentHtml.trim().length > 0) {
+    const content = parseDocument(`<html><body>${contentHtml}</body></html>`);
+    absolutizeUrls(content, pageUrl);
+    const serialized =
+      content.documentElement === null
+        ? undefined
+        : (content.body?.innerHTML ?? content.documentElement.innerHTML);
+    if (serialized !== undefined && serialized.length > 0) {
+      contentHtml = serialized;
+    }
+    links = collectLinks(content, pageUrl);
+    images = collectImages(content, pageUrl);
+    heading = firstHeading(content);
+  }
+  const extractedTitle = title.length > 0 ? title : documentTitle;
+
+  return {
+    title:
+      heading.length > 0 && (extractedTitle.length === 0 || extractedTitle === documentTitle)
+        ? heading
+        : extractedTitle.length > 0
+          ? extractedTitle
+          : pageUrl,
+    html: contentHtml,
+    text,
+    links,
+    images,
+  };
+}

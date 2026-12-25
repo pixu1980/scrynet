@@ -1,0 +1,46 @@
+import { describe, expect, it } from "vitest";
+import { frameString, terminalSize } from "../src/tui/terminal.js";
+
+describe("frameString", () => {
+  it("moves the cursor to each row and clears it", () => {
+    const frame = frameString(
+      [
+        { text: "hello", image: null },
+        { text: "world", image: null },
+      ],
+      10,
+    );
+    expect(frame).toContain("\x1b[1;1H");
+    expect(frame).toContain("\x1b[2;1H");
+    expect(frame).toContain("\x1b[2K");
+    expect(frame).toContain("hello");
+    expect(frame).toContain("world");
+  });
+
+  it("emits the image escape instead of the placeholder text on image rows", () => {
+    const frame = frameString([{ text: "[img 1]", image: "\x1b_Ga=T;abc\x1b\\" }], 10);
+    expect(frame).toContain("\x1b_Ga=T;abc\x1b\\");
+    expect(frame).not.toContain("[img 1]");
+  });
+
+  it("keeps highlight escape sequences intact and truncates plain rows", () => {
+    const frame = frameString(
+      [
+        { text: "1234567890", image: null },
+        { text: "\x1b[7mcontent\x1b[27m", image: null },
+      ],
+      5,
+    );
+    expect(frame).toContain("12345");
+    expect(frame).not.toContain("123456");
+    expect(frame).toContain("\x1b[7mcontent\x1b[27m");
+  });
+});
+
+describe("terminalSize", () => {
+  it("falls back to 80x24 when the TTY reports zero or nothing", () => {
+    expect(terminalSize(undefined, undefined)).toEqual({ cols: 80, rows: 24 });
+    expect(terminalSize(0, 0)).toEqual({ cols: 80, rows: 24 });
+    expect(terminalSize(100, 30)).toEqual({ cols: 100, rows: 30 });
+  });
+});
