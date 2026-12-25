@@ -6,9 +6,10 @@ import type { PageImage, PageLink } from "../extract/readability.js";
 import { fetchImage } from "../fetch/image.js";
 import { type LoadedPage, loadPage } from "../fetch/pipeline.js";
 import { sanitizeUrl } from "../fetch/url.js";
-import { buildDocument, type DocLine, findMatches, highlight } from "../render/document.js";
+import { buildDocument, type DocLine, findMatches } from "../render/document.js";
 import { type ImageProtocol, imageEscape } from "../render/images.js";
 import { articleToMarkdown } from "../render/markdown.js";
+import { renderLine } from "../render/style.js";
 import {
   appendHistory,
   type Bookmark,
@@ -695,10 +696,13 @@ export class App {
         rows.push({ text: "", image: null });
         continue;
       }
-      const text =
-        tab.search.length > 0
-          ? highlight(line.text, tab.search, docIndex === activeLine)
-          : line.text;
+      const search =
+        tab.search.length > 0 ? { query: tab.search, active: docIndex === activeLine } : undefined;
+      const text = renderLine(line.text, {
+        style: line.style,
+        links: tab.links,
+        ...(search === undefined ? {} : { search }),
+      });
       const image = line.image === null ? null : (this.imageEscapes.get(line.image.url) ?? null);
       rows.push({ text, image });
     }

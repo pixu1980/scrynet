@@ -33,7 +33,7 @@ Requires Node 22+ and an interactive terminal (TTY) for browsing.
 | `v` | bookmarks list (`1-9` opens, `Esc` closes) |
 | `t` `w` `]` `[` | new tab / close tab / next tab / prev tab |
 | `E` | export current page markdown to `<slug>.md` in cwd |
-| `1-9` | follow numbered link |
+| `1-9` | follow numbered link (click link text in OSC 8 terminals opens the system browser) |
 | `?` | help, `q` or `Ctrl-C` quit |
 
 ## How it works
@@ -50,7 +50,10 @@ Requires Node 22+ and an interactive terminal (TTY) for browsing.
    and known tracker hosts. If Chrome is missing the HTTP result is kept with
    a warning.
 4. **Render** — HTML becomes markdown with numbered link references; the TUI
-   wraps and styles it with a hand-written ANSI renderer. Images render inline
+   renders it with ANSI styles (bold, italic, headings, quotes, bullets, code,
+   dim link list) and OSC 8 clickable links: clicking a link in a supporting
+   terminal (kitty, iTerm2, WezTerm, Ghostty, foot) opens it in the system
+   browser, and `1-9` still navigates inside tweb. Images render inline
    when the terminal supports kitty graphics, iTerm2 inline images or sixel;
    otherwise they stay as `[img N: alt] URL` placeholders.
 5. **State** — XDG directories:

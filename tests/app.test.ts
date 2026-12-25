@@ -73,7 +73,27 @@ describe("App navigation and rendering", () => {
     expect(app.activeTab.url).toBe("https://ex.com/a");
     const screen = app.render();
     expect(screen[0]?.text).toContain("https://ex.com/a");
-    expect(screen.some((row) => row.text.includes("# Test Page"))).toBe(true);
+    expect(screen.some((row) => row.text.includes("\x1b[1;36mTest Page"))).toBe(true);
+  });
+
+  it("renders markdown with ANSI styling and OSC 8 clickable links", async () => {
+    const { app } = makeApp({
+      loadPageImpl: async (url) => ({
+        url,
+        article: article({
+          html: '<p>Hello <strong>bold</strong> and <a href="https://ex.com/next">next</a></p>',
+          text: "Hello bold and next",
+          links: [{ index: 1, text: "next", url: "https://ex.com/next" }],
+        }),
+        usedHeadless: false,
+      }),
+    });
+    await app.openUrl("https://ex.com/a");
+    const rows = app.render().map((row) => row.text);
+    expect(rows.some((text) => text.includes("\x1b[1mbold\x1b[22m"))).toBe(true);
+    expect(rows.some((text) => text.includes("\x1b]8;;https://ex.com/next\x1b\\"))).toBe(true);
+    expect(rows.some((text) => text.includes("\x1b[4mnext\x1b[24m"))).toBe(true);
+    expect(rows.some((text) => text.includes("\x1b[90m[1]"))).toBe(true);
   });
 
   it("normalizes bare hosts before loading", async () => {
