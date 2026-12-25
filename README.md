@@ -35,7 +35,7 @@ Requires Node 22+ and an interactive terminal (TTY) for browsing.
 | `Ctrl-Tab` (`Tab`) `Ctrl-Shift-Tab` (`Shift-Tab`) | next / previous tab |
 | `t` `w` `]` `[` | new tab / close tab / next tab / prev tab |
 | `E` | export current page markdown to `<slug>.md` in cwd |
-| Mouse | click URL bar to edit; click a link to follow it in tweb; drag to select rendered text (release copies it to the clipboard via OSC 52; `Esc` clears selection); wheel scrolls 3 lines |
+| Mouse | click URL bar to edit; click a link to follow it in tweb; click an image to open a centered zoom modal (click outside or `Esc` closes it); drag to select rendered text (release copies it to the clipboard via OSC 52; `Esc` clears selection); wheel scrolls 3 lines |
 | `1-9` | follow numbered link |
 | `?` | help, `q` or `Ctrl-C` quit |
 
@@ -51,7 +51,13 @@ Requires Node 22+ and an interactive terminal (TTY) for browsing.
    `headless.enabled` is true, the page is re-rendered in system Chrome via
    `playwright-core` (no bundled browser), blocking images/fonts/stylesheets
    and known tracker hosts. If Chrome is missing the HTTP result is kept with
-   a warning.
+   a warning. When the site blocks the request (HTTP 401/403/429/503 or a
+   Cloudflare block page, including after headless), tweb retries through a
+   reader mirror: by default the Google Translate proxy rewrite
+   (`<host>.translate.goog`), or a custom prefix mirror configured with
+   `mirror.baseUrl` (e.g. `https://freedium.cfd/`). Set `mirror.enabled` to
+   `false` to stay fully direct. Mirrored pages are cached under the original
+   URL and the status bar shows `Loaded via reader mirror`.
 4. **Render** — HTML becomes markdown with numbered link references; the TUI
    renders it with ANSI styles (bold, italic, heading levels by color/underline,
    quotes with bar, bullets, code blocks, full-width rules, dim link list),
@@ -68,6 +74,9 @@ Requires Node 22+ and an interactive terminal (TTY) for browsing.
    cleared at the start of every frame (`a=d,d=a`) so they scroll with the
    text instead of sticking to old rows. Unsupported terminals keep the
    `[img N: alt] URL` placeholder and images never paint over the status bar.
+   Clicking an image opens a centered modal on the full screen: the image is
+   fitted to the terminal (same aspect math), borders show the alt text and
+   URL; click outside the picture or press `Esc` to close.
 5. **State** — XDG directories:
    - `~/.config/tweb/config.json` (or `$XDG_CONFIG_HOME/tweb/config.json`)
    - `~/.local/state/tweb/` — `history.json`, `bookmarks.json`, `session.json`, `cache/`
@@ -81,6 +90,7 @@ All fields are optional and merged over defaults:
   "userAgent": "tweb/0.1.0",
   "fetch": { "timeoutMs": 15000, "rateLimitPerHostMs": 1000, "cacheTtlSeconds": 3600 },
   "headless": { "enabled": true, "thresholdChars": 300 },
+  "mirror": { "enabled": true, "baseUrl": "" },
   "blocklist": [".my-banner", "[id^='promo']"],
   "trackingParams": ["mc_cid", "ref_*"]
 }

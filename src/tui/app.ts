@@ -30,11 +30,27 @@ import {
 import type { Key, MouseKey } from "./keys.js";
 import { parseKeys } from "./keys.js";
 
-export type AppMode = "normal" | "address" | "search" | "bookmarks" | "help";
+export type AppMode = "normal" | "address" | "search" | "bookmarks" | "help" | "image";
 
 export interface ScreenRow {
   readonly text: string;
   readonly image: string | null;
+  readonly col?: number;
+}
+
+interface ModalState {
+  readonly url: string;
+  readonly alt: string;
+  readonly fit: { readonly cols: number; readonly rows: number } | null;
+  readonly escape: string | null;
+  readonly failed: boolean;
+}
+
+interface ModalRect {
+  readonly row: number;
+  readonly col: number;
+  readonly rows: number;
+  readonly cols: number;
 }
 
 export interface TabView {
@@ -163,7 +179,10 @@ export class App {
   private bookmarks: Bookmark[];
   private historyEntries: HistoryEntry[];
   private readonly imageEscapes = new Map<string, string | null>();
+  private readonly imageBytes = new Map<string, Uint8Array>();
   private readonly linkHits = new Map<number, readonly LinkHit[]>();
+  private readonly imageHits = new Map<number, PageImage>();
+  private modal: ModalState | null = null;
 
   constructor(options: AppOptions) {
     this.config = options.config;
@@ -640,6 +659,12 @@ export class App {
       this.handleMouse(key);
       return;
     }
+    if (this.modeValue === "image") {
+      if (key.name === "esc" || (key.name === "char" && key.char === "q")) {
+        this.closeImageModal();
+      }
+      return;
+    }
     if (key.name === "ctrl-t") {
       this.newTab();
       return;
@@ -797,6 +822,11 @@ export class App {
       return;
     }
     this.dragging = false;
+    const image = this.imageHits.get(row);
+    if (image !== undefined) {
+      this.openImageModal(image);
+      return;
+    }
     const hits = this.linkHits.get(row);
     if (hits === undefined) {
       return;
@@ -808,9 +838,95 @@ export class App {
     this.enqueue(() => this.navigate(hit.url, { push: true }));
   }
 
+  private handleModalClick(row: number, column: number): void {
+    const rect = this.modalRect();
+    if (rect === null) {
+      this.closeImageModal();
+      return;
+    }
+    const inside =
+      row >= rect.row &&
+      row < rect.row + rect.rows &&
+      column >= rect.col &&
+      column < rect.col + rect.cols;
+    if (!inside) {
+      this.closeImageModal();
+    }
+  }
+
+  private modalRect(): ModalRect | null {
+    if (this.modal === null || this.modal.fit === null) {
+      return null;
+    }
+    const fit = this.modal.fit;
+    const availableRows = Math.max(1, this.height - 2);
+    return {
+      row: 1 + Math.floor((availableRows - fit.rows) / 2),
+      col: Math.floor((this.width - fit.cols) / 2),
+      rows: fit.rows,
+      cols: fit.cols,
+    };
+  }
+
+  private buildModalEscape(bytes: Uint8Array): void {
+    if (this.modal === null) {
+      return;
+    }
+    let fit: { cols: number; rows: number } | null = null;
+    try {
+      const size = measureImage(bytes);
+      fit = fitImageToCells(size.width, size.height, this.width, Math.max(1, this.height - 2));
+    } catch {
+      fit = null;
+    }
+    const sequence =
+      fit === null ? null : imageEscape(this.protocolValue, bytes, fit.cols, fit.rows);
+    const tmux = (this.env.TMUX ?? "").length > 0;
+    const modalEscape = tmux && sequence !== null ? wrapTmuxPassthrough(sequence) : sequence;
+    this.modal = {
+      ...this.modal,
+      fit,
+      escape: modalEscape,
+      failed: fit === null || sequence === null,
+    };
+  }
+
+  private openImageModal(image: PageImage): void {
+    if (this.protocolValue === "none") {
+      this.message = "Inline images are not supported by this terminal";
+      return;
+    }
+    this.selection = null;
+    this.message = "";
+    this.modeValue = "image";
+    this.modal = { url: image.url, alt: image.alt, fit: null, escape: null, failed: false };
+    const bytes = this.imageBytes.get(image.url);
+    if (bytes !== undefined) {
+      this.buildModalEscape(bytes);
+    }
+  }
+
+  private closeImageModal(): void {
+    this.modal = null;
+    if (this.modeValue === "image") {
+      this.modeValue = "normal";
+    }
+  }
+
   private handleMouse(event: MouseKey): void {
     const row = event.y - 1;
     const column = event.x - 1;
+    if (this.modeValue === "image") {
+      const isLeftPress =
+        (event.button & 64) === 0 &&
+        (event.button & 32) === 0 &&
+        (event.button & 3) === 0 &&
+        !event.release;
+      if (isLeftPress) {
+        this.handleModalClick(row, column);
+      }
+      return;
+    }
     if ((event.button & 64) !== 0) {
       if (!event.release) {
         const up = (event.button & 1) === 0;
@@ -861,6 +977,7 @@ export class App {
       }
       try {
         const bytes = await this.fetchImageImpl(url, this.config);
+        this.imageBytes.set(url, bytes);
         const size = measureImage(bytes);
         const fit = fitImageToCells(size.width, size.height, this.contentWidth(), IMAGE_ROWS);
         const sequence = imageEscape(this.protocolValue, bytes, fit.cols, fit.rows);
@@ -869,6 +986,24 @@ export class App {
       } catch {
         this.imageEscapes.set(url, null);
       }
+    }
+    if (
+      this.modeValue === "image" &&
+      this.modal !== null &&
+      this.modal.escape === null &&
+      !this.modal.failed
+    ) {
+      let bytes = this.imageBytes.get(this.modal.url);
+      if (bytes === undefined) {
+        try {
+          bytes = await this.fetchImageImpl(this.modal.url, this.config);
+          this.imageBytes.set(this.modal.url, bytes);
+        } catch {
+          this.modal = { ...this.modal, failed: true };
+          return;
+        }
+      }
+      this.buildModalEscape(bytes);
     }
   }
 
@@ -921,6 +1056,10 @@ export class App {
         rows.push({ text: "", image: null });
         continue;
       }
+      const imageAt = this.imageForDocIndex(tab.doc, docIndex);
+      if (imageAt !== null) {
+        this.imageHits.set(firstRow + i, imageAt);
+      }
       if (line.style === "rule") {
         rows.push({
           text: `\x1b[90m${"─".repeat(this.contentWidth())}\x1b[0m`,
@@ -952,11 +1091,60 @@ export class App {
     return rows;
   }
 
+  private imageForDocIndex(doc: readonly DocLine[], index: number): PageImage | null {
+    for (let k = 0; k < IMAGE_ROWS; k += 1) {
+      const line = doc[index - k];
+      if (line === undefined) {
+        return null;
+      }
+      if (line.image !== null) {
+        return line.image;
+      }
+      if (k > 0 && line.text.length > 0) {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  private renderImageModal(): ScreenRow[] {
+    const height = Math.max(4, this.height);
+    const rows: ScreenRow[] = Array.from({ length: height }, () => ({
+      text: "",
+      image: null,
+    }));
+    const modal = this.modal;
+    if (modal === null) {
+      return rows;
+    }
+    const title = ` ${modal.alt.length > 0 ? modal.alt : "image"} — Esc o click fuori per chiudere`;
+    rows[0] = { text: truncate(title, this.width), image: null };
+    rows[height - 1] = { text: truncate(` ${modal.url}`, this.width), image: null };
+    if (modal.escape !== null && modal.fit !== null) {
+      const rect = this.modalRect();
+      if (rect !== null) {
+        const rowIndex = Math.max(1, Math.min(height - 2, rect.row));
+        rows[rowIndex] = { text: "", image: modal.escape, col: rect.col + 1 };
+      }
+    } else {
+      const middle = Math.floor(height / 2);
+      rows[middle] = {
+        text: modal.failed ? " Image could not be loaded" : " Loading image…",
+        image: null,
+      };
+    }
+    return rows;
+  }
+
   /** Rows of the current screen: address bar, separator, viewport, status bar. */
   render(): ScreenRow[] {
     const tab = this.tab;
     const height = Math.max(4, this.height);
     this.linkHits.clear();
+    this.imageHits.clear();
+    if (this.modeValue === "image") {
+      return this.renderImageModal();
+    }
     const rows: ScreenRow[] = [
       { text: truncate(this.addressLine(tab), this.width), image: null },
       { text: "─".repeat(this.width), image: null },

@@ -553,3 +553,79 @@ describe("App text selection", () => {
     expect(clipboard).not.toHaveBeenCalled();
   });
 });
+
+describe("App image zoom modal", () => {
+  const PNG_B64 =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+  function modalApp(protocol: ImageProtocol = "kitty") {
+    const { app } = makeApp({
+      protocol,
+      width: 80,
+      height: 20,
+      loadPageImpl: async (url) => ({
+        url,
+        article: article({
+          html: '<p>before</p><p><img src="https://ex.com/i.png" alt="pic"></p><p>after</p>',
+          text: "before after",
+          images: [{ index: 1, alt: "pic", url: "https://ex.com/i.png" }],
+          links: [],
+        }),
+        usedHeadless: false,
+      }),
+      fetchImageImpl: async () => new Uint8Array(Buffer.from(PNG_B64, "base64")),
+    });
+    return app;
+  }
+
+  it("opens a clicked image centered in a larger modal layout", async () => {
+    const app = modalApp();
+    await app.openUrl("https://ex.com/a");
+    const imageRow = app.render().findIndex((row) => row.text.includes("[img 1: pic]"));
+    expect(imageRow).toBeGreaterThanOrEqual(2);
+    app.handleKeys(`\x1b[<0;1;${imageRow + 1}M\x1b[<0;1;${imageRow + 1}m`);
+    expect(app.mode).toBe("image");
+    const loading = app.render();
+    expect(loading.some((row) => row.text.includes("Loading image"))).toBe(true);
+    await app.loadVisibleImages();
+    const rows = app.render();
+    expect(rows).toHaveLength(20);
+    expect(rows[0]?.text).toContain("pic");
+    expect(rows[0]?.text).toContain("Esc");
+    const imgIndex = rows.findIndex((row) => row.image !== null);
+    expect(imgIndex).toBe(1);
+    expect(rows[imgIndex]?.image).toContain("c=36,r=18");
+    expect(rows[imgIndex]?.col).toBe(23);
+  });
+
+  it("closes on a click outside the image and stays open inside it", async () => {
+    const app = modalApp();
+    await app.openUrl("https://ex.com/a");
+    const imageRow = app.render().findIndex((row) => row.text.includes("[img 1: pic]"));
+    app.handleKeys(`\x1b[<0;1;${imageRow + 1}M\x1b[<0;1;${imageRow + 1}m`);
+    await app.loadVisibleImages();
+    app.handleKeys("\x1b[<0;31;6M"); // inside: rows 1..18, cols 22..57
+    expect(app.mode).toBe("image");
+    app.handleKeys("\x1b[<0;1;1M"); // title row, outside
+    expect(app.mode).toBe("normal");
+  });
+
+  it("closes the modal with Escape", async () => {
+    const app = modalApp();
+    await app.openUrl("https://ex.com/a");
+    const imageRow = app.render().findIndex((row) => row.text.includes("[img 1: pic]"));
+    app.handleKeys(`\x1b[<0;1;${imageRow + 1}M\x1b[<0;1;${imageRow + 1}m`);
+    expect(app.mode).toBe("image");
+    app.handleKeys("\x1b");
+    expect(app.mode).toBe("normal");
+  });
+
+  it("explains when the terminal has no inline image support", async () => {
+    const app = modalApp("none");
+    await app.openUrl("https://ex.com/a");
+    const imageRow = app.render().findIndex((row) => row.text.includes("[img 1: pic]"));
+    app.handleKeys(`\x1b[<0;1;${imageRow + 1}M\x1b[<0;1;${imageRow + 1}m`);
+    expect(app.mode).toBe("normal");
+    expect(app.status).toContain("not supported");
+  });
+});

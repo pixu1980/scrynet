@@ -31,7 +31,7 @@ export function frameString(rows: readonly ScreenRow[], width: number, clearImag
   // Paint images after every text row so line clears and later rows cannot wipe them.
   rows.forEach((row, index) => {
     if (row.image !== null) {
-      out += `${ESC}${index + 1};1H${row.image}`;
+      out += `${ESC}${index + 1};${row.col ?? 1}H${row.image}`;
     }
   });
   return out;

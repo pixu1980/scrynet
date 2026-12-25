@@ -23,6 +23,11 @@ describe("frameString", () => {
     expect(frame).not.toContain("[img 1]");
   });
 
+  it("positions image escapes at the requested column", () => {
+    const frame = frameString([{ text: "", image: "\x1b_Gimg\x1b\\", col: 5 }], 10);
+    expect(frame).toContain("\x1b[1;5H\x1b_Gimg");
+  });
+
   it("emits the clear-images command before every frame when provided", () => {
     const frame = frameString([{ text: "hello", image: null }], 10, "\x1b_Ga=d,d=a,q=2\x1b\\");
     expect(frame.startsWith("\x1b[H\x1b_Ga=d,d=a,q=2\x1b\\")).toBe(true);
