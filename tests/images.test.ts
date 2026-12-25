@@ -1,11 +1,99 @@
+import { deflateSync } from "node:zlib";
+import { encode as encodeJpeg } from "jpeg-js";
 import { describe, expect, it } from "vitest";
-import { decodePng, encodeSixel, imageEscape, placeholderFor } from "../src/render/images.js";
+import {
+  decodePng,
+  encodeSixel,
+  imageEscape,
+  placeholderFor,
+  wrapTmuxPassthrough,
+} from "../src/render/images.js";
 
 const PNG_1X1_B64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
 function tinyPng(): Uint8Array {
   return new Uint8Array(Buffer.from(PNG_1X1_B64, "base64"));
+}
+
+function tinyJpeg(): Uint8Array {
+  const width = 4;
+  const height = 4;
+  const data = new Uint8Array(width * height * 4);
+  for (let i = 0; i < width * height; i += 1) {
+    data[i * 4] = 200;
+    data[i * 4 + 1] = 30;
+    data[i * 4 + 2] = 30;
+    data[i * 4 + 3] = 255;
+  }
+  return new Uint8Array(encodeJpeg({ data, width, height }, 80).data);
+}
+
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(bytes: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (const byte of bytes) {
+    crc = (CRC_TABLE[(crc ^ byte) & 0xff] ?? 0) ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type: string, data: Uint8Array): Uint8Array {
+  const out = new Uint8Array(12 + data.length);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, data.length);
+  for (let i = 0; i < 4; i += 1) {
+    out[4 + i] = type.charCodeAt(i);
+  }
+  out.set(data, 8);
+  view.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)));
+  return out;
+}
+
+function palettePng(): Uint8Array {
+  const ihdr = new Uint8Array([
+    0,
+    0,
+    0,
+    2, // width 2
+    0,
+    0,
+    0,
+    1, // height 1
+    8, // bit depth
+    3, // palette
+    0,
+    0,
+    0,
+  ]);
+  const plte = new Uint8Array([255, 0, 0, 0, 255, 0]);
+  const idat = deflateSync(Buffer.from([0, 0, 1]));
+  const parts = [
+    new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk("IHDR", ihdr),
+    pngChunk("PLTE", plte),
+    pngChunk("IDAT", new Uint8Array(idat)),
+    pngChunk("IEND", new Uint8Array()),
+  ];
+  const total = parts.reduce((sum, part) => sum + part.length, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
 }
 
 describe("image protocol detection", () => {
@@ -46,9 +134,40 @@ describe("image rendering", () => {
     );
   });
 
-  it("builds a kitty graphics escape with base64 payload and cell size", () => {
+  it("builds a kitty graphics escape with quiet mode, cursor hold and base64 PNG payload", () => {
     const esc = imageEscape("kitty", tinyPng(), 20, 4);
-    expect(esc).toBe(`\x1b_Ga=T,f=100,c=20,r=4;${PNG_1X1_B64}\x1b\\`);
+    expect(esc).toBe(`\x1b_Ga=T,f=100,q=2,C=1,c=20,r=4;${PNG_1X1_B64}\x1b\\`);
+  });
+
+  it("converts JPEG to PNG payload for kitty terminals", () => {
+    const esc = imageEscape("kitty", tinyJpeg(), 8, 2);
+    expect(esc).not.toBeNull();
+    expect(esc?.startsWith("\x1b_Ga=T,f=100,q=2,C=1,c=8,r=2;")).toBe(true);
+    const payload = esc?.split(";")[1]?.split("\x1b\\")[0] ?? "";
+    const decoded = Buffer.from(payload, "base64");
+    expect(Array.from(decoded.subarray(0, 4))).toEqual([0x89, 0x50, 0x4e, 0x47]);
+  });
+
+  it("passes JPEG bytes through untouched for iTerm2", () => {
+    const jpegBytes = tinyJpeg();
+    const esc = imageEscape("iterm", jpegBytes, 8, 2);
+    expect(esc).toContain(Buffer.from(jpegBytes).toString("base64"));
+  });
+
+  it("renders JPEG through sixel after decoding", () => {
+    const esc = imageEscape("sixel", tinyJpeg(), 4, 2);
+    expect(esc?.startsWith("\x1bPq")).toBe(true);
+  });
+
+  it("decodes indexed palette PNGs", () => {
+    const decoded = decodePng(palettePng());
+    expect(decoded.width).toBe(2);
+    expect(decoded.height).toBe(1);
+    expect(Array.from(decoded.rgba)).toEqual([255, 0, 0, 255, 0, 255, 0, 255]);
+  });
+
+  it("wraps escapes for tmux passthrough by doubling ESC", () => {
+    expect(wrapTmuxPassthrough("\x1b_Gx\x1b\\")).toBe("\x1bPtmux;\x1b\x1b_Gx\x1b\x1b\\\x1b\\");
   });
 
   it("builds an iTerm2 inline-image escape", () => {

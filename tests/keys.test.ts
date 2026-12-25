@@ -11,6 +11,11 @@ describe("parseKeys", () => {
     expect(parseKeys("è")).toEqual([{ name: "char", char: "è" }]);
   });
 
+  it("maps ctrl-t and ctrl-w for Chrome-like tab shortcuts", () => {
+    expect(parseKeys("\x18")).toEqual([{ name: "ctrl-t" }]);
+    expect(parseKeys("\x17")).toEqual([{ name: "ctrl-w" }]);
+  });
+
   it("maps enter, tab, backspace and control keys", () => {
     expect(parseKeys("\r")).toEqual([{ name: "enter" }]);
     expect(parseKeys("\n")).toEqual([{ name: "enter" }]);

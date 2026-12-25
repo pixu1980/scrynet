@@ -332,6 +332,33 @@ describe("App images", () => {
     expect(row?.text).toContain("[img 1: pic]");
   });
 
+  it("reserves eight rows and only paints images that fit above the status bar", async () => {
+    const app = makeApp({
+      protocol: "kitty",
+      width: 80,
+      height: 12,
+      loadPageImpl: async (url) => ({
+        url,
+        article: article({
+          html: '<p><img src="https://ex.com/i.png" alt="pic"></p><p>after</p>',
+          text: "after",
+          images: [{ index: 1, alt: "pic", url: "https://ex.com/i.png" }],
+          links: [],
+        }),
+        usedHeadless: false,
+      }),
+      fetchImageImpl: async () => new Uint8Array(Buffer.from(PNG_B64, "base64")),
+    }).app;
+    await app.openUrl("https://ex.com/a");
+    await app.loadVisibleImages();
+    const atTop = app.render().find((row) => row.text.includes("[img 1: pic]"));
+    expect(atTop).toBeDefined();
+    expect(atTop?.image).toBeNull();
+    app.handleKeys("j");
+    const scrolled = app.render().find((row) => row.text.includes("[img 1: pic]"));
+    expect(scrolled?.image).toContain("\x1b_Ga=T");
+  });
+
   it("skips image fetching when the protocol is none", async () => {
     const fetchImage = vi.fn(async () => new Uint8Array([1]));
     const app = imageApp("none", fetchImage as unknown as (url: string) => Promise<Uint8Array>).app;
@@ -356,6 +383,38 @@ describe("App mouse", () => {
       }),
     }).app;
   }
+
+  it("clicks the URL bar to edit the current URL", async () => {
+    const app = linkApp();
+    await app.openUrl("https://ex.com/a");
+    app.render();
+    app.handleKeys("\x1b[<0;5;1M");
+    expect(app.mode).toBe("address");
+    expect(app.input).toBe("https://ex.com/a");
+    app.handleKeys("\x7f" + "b"); // drop trailing "a", type "b" -> https://ex.com/b
+    app.handleKeys("\r");
+    await app.settle();
+    expect(app.activeTab.url).toBe("https://ex.com/b");
+    expect(app.mode).toBe("normal");
+  });
+
+  it("uses Chrome-like tab shortcuts: Ctrl-T, Ctrl-W, Tab, Shift-Tab", async () => {
+    const app = linkApp();
+    await app.openUrl("https://ex.com/a");
+    app.handleKeys("\x18"); // Ctrl-T
+    expect(app.tabs).toHaveLength(2);
+    expect(app.mode).toBe("address");
+    expect(app.render()[0]?.text).toContain("[2/2]");
+    app.handleKeys("\x1b");
+    await app.openUrl("https://ex.com/b");
+    app.handleKeys("\t"); // Tab -> next
+    expect(app.activeTab.url).toBe("https://ex.com/a");
+    app.handleKeys("\x1b[Z"); // Shift-Tab -> previous
+    expect(app.activeTab.url).toBe("https://ex.com/b");
+    app.handleKeys("\x17"); // Ctrl-W closes active tab
+    expect(app.tabs).toHaveLength(1);
+    expect(app.activeTab.url).toBe("https://ex.com/a");
+  });
 
   it("clicks a link to navigate inside tweb", async () => {
     const app = linkApp();

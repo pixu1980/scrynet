@@ -25,12 +25,14 @@ Requires Node 22+ and an interactive terminal (TTY) for browsing.
 
 | Key | Action |
 | --- | --- |
-| `o` | open URL bar |
+| `o` / click URL bar | edit the current URL manually |
 | `/` | search in page (`Enter` confirm, `n`/`N` next/prev) |
 | `j` `k` `d` `u` `g` `G` | scroll line / page / top / bottom |
 | `b` `f` | back / forward |
 | `m` | toggle bookmark |
 | `v` | bookmarks list (`1-9` opens, `Esc` closes) |
+| `Ctrl-T` `Ctrl-W` | new tab / close tab (Chrome-style) |
+| `Ctrl-Tab` (`Tab`) `Ctrl-Shift-Tab` (`Shift-Tab`) | next / previous tab |
 | `t` `w` `]` `[` | new tab / close tab / next tab / prev tab |
 | `E` | export current page markdown to `<slug>.md` in cwd |
 | Mouse | click a link to follow it in tweb; wheel scrolls 3 lines; hold `Shift` to select text |
@@ -56,9 +58,12 @@ Requires Node 22+ and an interactive terminal (TTY) for browsing.
    caps line length at 100 columns and emits OSC 8 links. Clicking a link with
    the mouse navigates inside tweb (SGR mouse tracking, released on exit); in
    terminals that activate OSC 8 hyperlinks the URL also opens in the system
-   browser. Images render inline
-   when the terminal supports kitty graphics, iTerm2 inline images or sixel;
-   otherwise they stay as `[img N: alt] URL` placeholders.
+   browser. Inline images (also inside paragraphs) reserve 8 rows and render
+   as kitty graphics, iTerm2 inline images or sixel. PNG/JPEG are supported:
+   for kitty, JPEG is decoded and re-encoded as PNG; for sixel, PNG (RGB,
+   RGBA, palette) and JPEG are decoded and downscaled; tmux passthrough is
+   added automatically when `$TMUX` is set. Unsupported terminals keep the
+   `[img N: alt] URL` placeholder. Images never paint over the status bar.
 5. **State** — XDG directories:
    - `~/.config/tweb/config.json` (or `$XDG_CONFIG_HOME/tweb/config.json`)
    - `~/.local/state/tweb/` — `history.json`, `bookmarks.json`, `session.json`, `cache/`

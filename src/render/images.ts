@@ -1,4 +1,5 @@
-import { inflateSync } from "node:zlib";
+import { deflateSync, inflateSync } from "node:zlib";
+import { decode as decodeJpeg } from "jpeg-js";
 
 export type ImageProtocol = "kitty" | "sixel" | "iterm" | "none";
 
@@ -32,6 +33,11 @@ export function placeholderFor(image: { index: number; alt: string; url: string 
   return `[img ${image.index}${alt}] ${image.url}`;
 }
 
+/** Wrap an escape sequence for tmux passthrough by doubling every ESC. */
+export function wrapTmuxPassthrough(sequence: string): string {
+  return `\x1bPtmux;${sequence.replaceAll("\x1b", "\x1b\x1b")}\x1b\\`;
+}
+
 function uint32(bytes: Uint8Array, offset: number): number {
   return (
     ((bytes[offset] ?? 0) << 24) |
@@ -52,16 +58,25 @@ function paeth(a: number, b: number, c: number): number {
   return pb <= pc ? b : c;
 }
 
-export interface DecodedPng {
+export interface DecodedImage {
   readonly width: number;
   readonly height: number;
   readonly rgba: Uint8Array;
 }
 
-/** Decode a non-interlaced 8-bit PNG (RGB or RGBA) into RGBA pixels. */
-export function decodePng(bytes: Uint8Array): DecodedPng {
-  const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-  if (bytes.length < 8 || signature.some((value, index) => bytes[index] !== value)) {
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+function isPng(bytes: Uint8Array): boolean {
+  return bytes.length >= 8 && PNG_SIGNATURE.every((value, index) => bytes[index] === value);
+}
+
+function isJpeg(bytes: Uint8Array): boolean {
+  return bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+}
+
+/** Decode a non-interlaced 8-bit PNG (RGB, RGBA or indexed palette) into RGBA pixels. */
+export function decodePng(bytes: Uint8Array): DecodedImage {
+  if (!isPng(bytes)) {
     throw new Error("Not a PNG");
   }
   let width = 0;
@@ -69,6 +84,8 @@ export function decodePng(bytes: Uint8Array): DecodedPng {
   let bitDepth = 0;
   let colorType = 0;
   let interlace = 0;
+  let palette: Uint8Array | null = null;
+  let transparency: Uint8Array | null = null;
   const idat: Uint8Array[] = [];
   let offset = 8;
   while (offset + 8 <= bytes.length) {
@@ -90,6 +107,10 @@ export function decodePng(bytes: Uint8Array): DecodedPng {
       bitDepth = bytes[start + 8] ?? 0;
       colorType = bytes[start + 9] ?? 0;
       interlace = bytes[start + 12] ?? 0;
+    } else if (type === "PLTE") {
+      palette = bytes.subarray(start, end);
+    } else if (type === "tRNS") {
+      transparency = bytes.subarray(start, end);
     } else if (type === "IDAT") {
       idat.push(bytes.subarray(start, end));
     } else if (type === "IEND") {
@@ -97,13 +118,16 @@ export function decodePng(bytes: Uint8Array): DecodedPng {
     }
     offset = end + 4;
   }
-  if (bitDepth !== 8 || interlace !== 0 || (colorType !== 2 && colorType !== 6)) {
+  if (bitDepth !== 8 || interlace !== 0 || ![2, 3, 6].includes(colorType)) {
     throw new Error("Unsupported PNG format");
   }
   if (width <= 0 || height <= 0 || idat.length === 0) {
     throw new Error("Incomplete PNG");
   }
-  const channels = colorType === 6 ? 4 : 3;
+  if (colorType === 3 && (palette === null || palette.length < 3)) {
+    throw new Error("PNG palette missing");
+  }
+  const channels = colorType === 6 ? 4 : colorType === 2 ? 3 : 1;
   const stride = width * channels;
   const raw = inflateSync(Buffer.concat(idat.map((chunk) => Buffer.from(chunk))));
   if (raw.length < height * (stride + 1)) {
@@ -133,12 +157,110 @@ export function decodePng(bytes: Uint8Array): DecodedPng {
   }
   const rgba = new Uint8Array(width * height * 4);
   for (let i = 0; i < width * height; i += 1) {
-    rgba[i * 4] = pixels[i * channels] ?? 0;
-    rgba[i * 4 + 1] = pixels[i * channels + 1] ?? 0;
-    rgba[i * 4 + 2] = pixels[i * channels + 2] ?? 0;
-    rgba[i * 4 + 3] = channels === 4 ? (pixels[i * channels + 3] ?? 255) : 255;
+    if (colorType === 3) {
+      const index = pixels[i] ?? 0;
+      const paletteBytes = palette ?? new Uint8Array();
+      const r = paletteBytes[index * 3];
+      const g = paletteBytes[index * 3 + 1];
+      const b = paletteBytes[index * 3 + 2];
+      if (r === undefined || g === undefined || b === undefined) {
+        throw new Error("PNG palette index out of range");
+      }
+      rgba[i * 4] = r;
+      rgba[i * 4 + 1] = g;
+      rgba[i * 4 + 2] = b;
+      rgba[i * 4 + 3] = transparency?.[index] ?? 255;
+    } else {
+      rgba[i * 4] = pixels[i * channels] ?? 0;
+      rgba[i * 4 + 1] = pixels[i * channels + 1] ?? 0;
+      rgba[i * 4 + 2] = pixels[i * channels + 2] ?? 0;
+      rgba[i * 4 + 3] = channels === 4 ? (pixels[i * channels + 3] ?? 255) : 255;
+    }
   }
   return { width, height, rgba };
+}
+
+/** Decode PNG or JPEG bytes into RGBA pixels. */
+export function decodeImage(bytes: Uint8Array): DecodedImage {
+  if (isPng(bytes)) {
+    return decodePng(bytes);
+  }
+  if (isJpeg(bytes)) {
+    const decoded = decodeJpeg(bytes, {
+      useTArray: true,
+      formatAsRGBA: true,
+      maxMemoryUsageInMB: 256,
+    });
+    return {
+      width: decoded.width,
+      height: decoded.height,
+      rgba: new Uint8Array(decoded.data),
+    };
+  }
+  throw new Error("Unsupported image format");
+}
+
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(bytes: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (const byte of bytes) {
+    crc = (CRC_TABLE[(crc ^ byte) & 0xff] ?? 0) ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type: string, data: Uint8Array): Uint8Array {
+  const out = new Uint8Array(12 + data.length);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, data.length);
+  for (let i = 0; i < 4; i += 1) {
+    out[4 + i] = type.charCodeAt(i);
+  }
+  out.set(data, 8);
+  view.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)));
+  return out;
+}
+
+/** Encode RGBA pixels as an 8-bit RGBA PNG (stored with filter 0). */
+export function encodePng(rgba: Uint8Array, width: number, height: number): Uint8Array {
+  const ihdr = new Uint8Array(13);
+  const ihdrView = new DataView(ihdr.buffer);
+  ihdrView.setUint32(0, width);
+  ihdrView.setUint32(4, height);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  const stride = width * 4;
+  const raw = new Uint8Array(height * (stride + 1));
+  for (let y = 0; y < height; y += 1) {
+    raw[y * (stride + 1)] = 0;
+    raw.set(rgba.subarray(y * stride, (y + 1) * stride), y * (stride + 1) + 1);
+  }
+  const idat = new Uint8Array(deflateSync(Buffer.from(raw)));
+  const parts = [
+    new Uint8Array(PNG_SIGNATURE),
+    pngChunk("IHDR", ihdr),
+    pngChunk("IDAT", idat),
+    pngChunk("IEND", new Uint8Array()),
+  ];
+  const total = parts.reduce((sum, part) => sum + part.length, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
 }
 
 interface PaletteEntry {
@@ -266,22 +388,6 @@ export function encodeSixel(rgba: Uint8Array, width: number, height: number): st
   return parts.join("");
 }
 
-const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-function toBase64(bytes: Uint8Array): string {
-  let out = "";
-  for (let i = 0; i < bytes.length; i += 3) {
-    const a = bytes[i] ?? 0;
-    const b = bytes[i + 1];
-    const c = bytes[i + 2];
-    out += BASE64_ALPHABET[a >> 2] ?? "";
-    out += BASE64_ALPHABET[((a & 0x03) << 4) | ((b ?? 0) >> 4)] ?? "";
-    out += b === undefined ? "=" : (BASE64_ALPHABET[((b & 0x0f) << 2) | ((c ?? 0) >> 6)] ?? "");
-    out += c === undefined ? "=" : (BASE64_ALPHABET[c & 0x3f] ?? "");
-  }
-  return out;
-}
-
 function downscale(
   rgba: Uint8Array,
   width: number,
@@ -310,6 +416,10 @@ function downscale(
   return { rgba: out, width: w, height: h };
 }
 
+function toBase64(bytes: Uint8Array): string {
+  return Buffer.from(bytes).toString("base64");
+}
+
 /** Build the terminal escape sequence painting an inline image, or null if unsupported. */
 export function imageEscape(
   protocol: ImageProtocol,
@@ -323,13 +433,29 @@ export function imageEscape(
   const safeCols = Math.max(1, Math.floor(cols));
   const safeRows = Math.max(1, Math.floor(rows));
   if (protocol === "kitty") {
-    return `\x1b_Ga=T,f=100,c=${safeCols},r=${safeRows};${toBase64(bytes)}\x1b\\`;
+    let png = bytes;
+    if (!isPng(bytes)) {
+      try {
+        const decoded = decodeImage(bytes);
+        const scaled = downscale(
+          decoded.rgba,
+          decoded.width,
+          decoded.height,
+          safeCols * 8,
+          safeRows * 16,
+        );
+        png = encodePng(scaled.rgba, scaled.width, scaled.height);
+      } catch {
+        return null;
+      }
+    }
+    return `\x1b_Ga=T,f=100,q=2,C=1,c=${safeCols},r=${safeRows};${toBase64(png)}\x1b\\`;
   }
   if (protocol === "iterm") {
     return `\x1b]1337;File=inline=1;width=${safeCols};height=${safeRows};preserveAspectRatio=1:${toBase64(bytes)}\x07`;
   }
   try {
-    const decoded = decodePng(bytes);
+    const decoded = decodeImage(bytes);
     const scaled = downscale(
       decoded.rgba,
       decoded.width,

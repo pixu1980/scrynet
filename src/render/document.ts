@@ -9,6 +9,55 @@ export interface DocLine {
   readonly image: PageImage | null;
 }
 
+/** Number of terminal rows reserved by an image block. */
+export const IMAGE_ROWS = 8;
+
+const INLINE_IMAGE = /!\[([^\]]*)\]\(([^)]+)\)/g;
+
+function pushImage(out: DocLine[], image: PageImage): void {
+  out.push({ text: placeholderFor(image), style: "image", image });
+  for (let i = 1; i < IMAGE_ROWS; i += 1) {
+    out.push({ text: "", style: "text", image: null });
+  }
+}
+
+function pushWrapped(out: DocLine[], text: string, style: DocStyle, width: number): void {
+  for (const piece of wrapText(text, width)) {
+    out.push({ text: piece, style, image: null });
+  }
+}
+
+function pushTextOrInlineImages(
+  out: DocLine[],
+  line: string,
+  style: DocStyle,
+  width: number,
+  byUrl: ReadonlyMap<string, PageImage>,
+): void {
+  let lastIndex = 0;
+  let found = false;
+  for (const match of line.matchAll(INLINE_IMAGE)) {
+    found = true;
+    const start = match.index;
+    const before = line.slice(lastIndex, start).trim();
+    if (before.length > 0) {
+      pushWrapped(out, before, style, width);
+    }
+    const alt = match[1] ?? "";
+    const url = match[2] ?? "";
+    pushImage(out, byUrl.get(url) ?? { index: 0, alt, url });
+    lastIndex = start + match[0].length;
+  }
+  if (!found) {
+    pushWrapped(out, line, style, width);
+    return;
+  }
+  const after = line.slice(lastIndex).trim();
+  if (after.length > 0) {
+    pushWrapped(out, after, style, width);
+  }
+}
+
 const HIGHLIGHT_OPEN = "\x1b[7m";
 const HIGHLIGHT_CLOSE = "\x1b[27m";
 const ACTIVE_OPEN = "\x1b[1;7m";
@@ -117,8 +166,7 @@ export function buildDocument(
     if (imageMatch !== null) {
       const alt = imageMatch[1] ?? "";
       const url = imageMatch[2] ?? "";
-      const image = byUrl.get(url) ?? { index: 0, alt, url };
-      lines.push({ text: placeholderFor(image), style: "image", image });
+      pushImage(lines, byUrl.get(url) ?? { index: 0, alt, url });
       continue;
     }
     const style = styleOf(line, inLinks);
@@ -126,10 +174,7 @@ export function buildDocument(
       lines.push({ text: line, style, image: null });
       continue;
     }
-    const wrapped = wrapText(line, width);
-    wrapped.forEach((piece, _index) => {
-      lines.push({ text: piece, style, image: null });
-    });
+    pushTextOrInlineImages(lines, line, style, width, byUrl);
   }
   return lines;
 }

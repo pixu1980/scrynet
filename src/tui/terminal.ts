@@ -19,7 +19,6 @@ export function frameString(rows: readonly ScreenRow[], width: number): string {
   rows.forEach((row, index) => {
     out += `${ESC}${index + 1};1H${ESC}2K`;
     if (row.image !== null) {
-      out += row.image;
       return;
     }
     if (row.text.includes("\x1b[")) {
@@ -27,6 +26,12 @@ export function frameString(rows: readonly ScreenRow[], width: number): string {
       return;
     }
     out += row.text.length > width ? row.text.slice(0, width) : row.text;
+  });
+  // Paint images after every text row so line clears and later rows cannot wipe them.
+  rows.forEach((row, index) => {
+    if (row.image !== null) {
+      out += `${ESC}${index + 1};1H${row.image}`;
+    }
   });
   return out;
 }

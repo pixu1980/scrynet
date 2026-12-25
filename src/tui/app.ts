@@ -6,8 +6,8 @@ import type { PageImage, PageLink } from "../extract/readability.js";
 import { fetchImage } from "../fetch/image.js";
 import { type LoadedPage, loadPage } from "../fetch/pipeline.js";
 import { sanitizeUrl } from "../fetch/url.js";
-import { buildDocument, type DocLine, findMatches } from "../render/document.js";
-import { type ImageProtocol, imageEscape } from "../render/images.js";
+import { buildDocument, type DocLine, findMatches, IMAGE_ROWS } from "../render/document.js";
+import { type ImageProtocol, imageEscape, wrapTmuxPassthrough } from "../render/images.js";
 import { articleToMarkdown } from "../render/markdown.js";
 import { type LinkHit, renderLineWithHits } from "../render/style.js";
 import {
@@ -593,6 +593,10 @@ export class App {
       this.enqueue(() => this.goHistory(-1));
     } else if (name === "right") {
       this.enqueue(() => this.goHistory(1));
+    } else if (name === "tab") {
+      this.switchTab(1);
+    } else if (name === "shift-tab") {
+      this.switchTab(-1);
     }
   }
 
@@ -600,6 +604,14 @@ export class App {
   handleKey(key: Key): void {
     if (key.name === "mouse") {
       this.handleMouse(key);
+      return;
+    }
+    if (key.name === "ctrl-t") {
+      this.newTab();
+      return;
+    }
+    if (key.name === "ctrl-w") {
+      this.closeTab();
       return;
     }
     if (this.modeValue === "address") {
@@ -633,11 +645,16 @@ export class App {
     if ((event.button & 3) !== 0) {
       return;
     }
+    const row = event.y - 1;
+    const column = event.x - 1;
+    if (row === 0) {
+      this.modeValue = "address";
+      this.inputValue = this.tab.url;
+      return;
+    }
     if (this.modeValue !== "normal") {
       return;
     }
-    const row = event.y - 1;
-    const column = event.x - 1;
     const hits = this.linkHits.get(row);
     if (hits === undefined) {
       return;
@@ -667,6 +684,7 @@ export class App {
     const tab = this.tab;
     const viewport = this.viewportRows();
     const visible = tab.doc.slice(tab.scroll, tab.scroll + viewport);
+    const tmux = (this.env.TMUX ?? "").length > 0;
     for (const line of visible) {
       if (line.image === null) {
         continue;
@@ -677,8 +695,9 @@ export class App {
       }
       try {
         const bytes = await this.fetchImageImpl(url, this.config);
-        const sequence = imageEscape(this.protocolValue, bytes, Math.max(8, this.width - 4), 1);
-        this.imageEscapes.set(url, sequence);
+        const sequence = imageEscape(this.protocolValue, bytes, this.contentWidth(), IMAGE_ROWS);
+        const wrapped = tmux && sequence !== null ? wrapTmuxPassthrough(sequence) : sequence;
+        this.imageEscapes.set(url, wrapped);
       } catch {
         this.imageEscapes.set(url, null);
       }
@@ -687,7 +706,7 @@ export class App {
 
   private addressLine(tab: Tab): string {
     if (this.modeValue === "address") {
-      return `> ${this.inputValue}█`;
+      return `> ${this.inputValue}█ [${this.activeTabIndex + 1}/${this.tabList.length}]`;
     }
     const label = tab.url.length > 0 ? tab.url : "about:blank";
     const title = tab.title.length > 0 ? ` — ${tab.title}` : "";
@@ -751,7 +770,13 @@ export class App {
       if (styled.hits.length > 0) {
         this.linkHits.set(firstRow + i, styled.hits);
       }
-      const image = line.image === null ? null : (this.imageEscapes.get(line.image.url) ?? null);
+      const screenRow = firstRow + i;
+      const fitsAboveStatus =
+        line.image !== null && screenRow + IMAGE_ROWS <= Math.max(4, this.height) - 1;
+      const image =
+        line.image === null || !fitsAboveStatus
+          ? null
+          : (this.imageEscapes.get(line.image.url) ?? null);
       rows.push({ text: styled.text, image });
     }
     return rows;

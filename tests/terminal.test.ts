@@ -23,6 +23,18 @@ describe("frameString", () => {
     expect(frame).not.toContain("[img 1]");
   });
 
+  it("paints text rows first and image rows after them", () => {
+    const frame = frameString(
+      [
+        { text: "before", image: null },
+        { text: "[img]", image: "\x1b_Gimg\x1b\\" },
+        { text: "after", image: null },
+      ],
+      20,
+    );
+    expect(frame.indexOf("\x1b_Gimg")).toBeGreaterThan(frame.indexOf("after"));
+  });
+
   it("keeps highlight escape sequences intact and truncates plain rows", () => {
     const frame = frameString(
       [
