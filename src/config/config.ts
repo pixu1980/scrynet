@@ -65,6 +65,18 @@ const SectionSchema = z.object({
     })
     .partial()
     .optional(),
+  mirror: z
+    .object({
+      enabled: z.boolean(),
+      baseUrl: z
+        .string()
+        .url()
+        .refine((value) => /^https?:\/\//i.test(value), {
+          message: "mirror.baseUrl must be http(s)",
+        }),
+    })
+    .partial()
+    .optional(),
 });
 
 const ConfigFileSchema = SectionSchema.extend({
@@ -84,6 +96,10 @@ export interface TwebConfig {
     readonly enabled: boolean;
     readonly thresholdChars: number;
   };
+  readonly mirror: {
+    readonly enabled: boolean;
+    readonly baseUrl: string;
+  };
   readonly blocklist: readonly string[];
   readonly trackingParams: readonly string[];
 }
@@ -93,6 +109,7 @@ export function defaultConfig(): TwebConfig {
     userAgent: `tweb/${VERSION}`,
     fetch: { timeoutMs: 15000, rateLimitPerHostMs: 1000, cacheTtlSeconds: 3600 },
     headless: { enabled: true, thresholdChars: 300 },
+    mirror: { enabled: true, baseUrl: "" },
     blocklist: [...BUILTIN_BLOCKLIST],
     trackingParams: [...BUILTIN_TRACKING_PARAMS],
   };
@@ -122,6 +139,10 @@ export function parseConfig(raw: unknown): TwebConfig {
     headless: {
       enabled: parsed.headless?.enabled ?? base.headless.enabled,
       thresholdChars: parsed.headless?.thresholdChars ?? base.headless.thresholdChars,
+    },
+    mirror: {
+      enabled: parsed.mirror?.enabled ?? base.mirror.enabled,
+      baseUrl: parsed.mirror?.baseUrl ?? base.mirror.baseUrl,
     },
     blocklist: [...base.blocklist, ...(parsed.blocklist ?? [])],
     trackingParams: [...base.trackingParams, ...(parsed.trackingParams ?? [])],

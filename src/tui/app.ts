@@ -318,7 +318,12 @@ export class App {
     }
 
     this.message =
-      loaded.warning ?? (loaded.usedHeadless ? "Rendered with headless fallback." : "");
+      loaded.warning ??
+      (loaded.source === "mirror"
+        ? "Loaded via reader mirror"
+        : loaded.usedHeadless
+          ? "Rendered with headless fallback."
+          : "");
     this.historyEntries = appendHistory(this.historyEntries, {
       url: loaded.url,
       title: tab.title,

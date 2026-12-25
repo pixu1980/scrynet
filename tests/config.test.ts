@@ -46,6 +46,17 @@ describe("config", () => {
     expect(cfg.blocklist).toContain("[id^='google_ads']");
   });
 
+  it("exposes the reader mirror config with defaults and overrides", () => {
+    const base = defaultConfig();
+    expect(base.mirror).toEqual({ enabled: true, baseUrl: "" });
+    const off = parseConfig({ mirror: { enabled: false } });
+    expect(off.mirror.enabled).toBe(false);
+    expect(off.mirror.baseUrl).toBe("");
+    const custom = parseConfig({ mirror: { baseUrl: "https://read.example/" } });
+    expect(custom.mirror.baseUrl).toBe("https://read.example/");
+    expect(() => parseConfig({ mirror: { baseUrl: "ftp://nope/" } })).toThrow(/mirror.baseUrl/);
+  });
+
   it("rejects invalid config with a readable error", () => {
     expect(() => parseConfig({ fetch: { timeoutMs: "soon" } })).toThrow(/timeoutMs/);
   });

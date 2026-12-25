@@ -5,6 +5,16 @@ import type { CachedPage } from "./cache.js";
 import { readCache, writeCache } from "./cache.js";
 import { sanitizeUrl } from "./url.js";
 
+export class HttpStatusError extends Error {
+  readonly status: number;
+
+  constructor(url: string, status: number) {
+    super(`Fetch failed for ${url}: HTTP ${status}`);
+    this.name = "HttpStatusError";
+    this.status = status;
+  }
+}
+
 export interface FetchedPage {
   readonly url: string;
   readonly status: number;
@@ -104,7 +114,7 @@ export async function fetchPage(
 
   const contentType = response.headers.get("content-type") ?? "";
   if (!response.ok) {
-    throw new Error(`Fetch failed for ${url}: HTTP ${response.status}`);
+    throw new HttpStatusError(url, response.status);
   }
   const type = contentType.split(";")[0]?.trim().toLowerCase() ?? "";
   if (type !== "" && !isHtmlType(type) && type !== "text/plain" && type !== "text/markdown") {

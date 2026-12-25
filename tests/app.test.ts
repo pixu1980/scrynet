@@ -272,6 +272,19 @@ describe("App navigation and rendering", () => {
     expect(second.quit).toBe(true);
   });
 
+  it("shows a notice when the page came from the reader mirror", async () => {
+    const { app } = makeApp({
+      loadPageImpl: async (url) => ({
+        url,
+        article: article(),
+        usedHeadless: false,
+        source: "mirror",
+      }),
+    });
+    await app.openUrl("https://ex.com/blocked");
+    expect(app.status).toContain("reader mirror");
+  });
+
   it("invokes the headless warning notice", async () => {
     const { app } = makeApp({
       loadPageImpl: async (url) => ({

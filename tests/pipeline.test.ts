@@ -12,7 +12,7 @@ import {
 } from "../src/fetch/headless.js";
 import { resetRateLimits } from "../src/fetch/http.js";
 import { fetchImage } from "../src/fetch/image.js";
-import { loadPage } from "../src/fetch/pipeline.js";
+import { isBlockedPage, loadPage } from "../src/fetch/pipeline.js";
 
 function _page(text: string): ExtractedPage {
   return { title: "T", html: "<p>x</p>", text, links: [], images: [] };
@@ -23,6 +23,8 @@ function htmlFetch(body: string, contentType = "text/html") {
     return new Response(body, { status: 200, headers: { "content-type": contentType } });
   }) as unknown as typeof fetch;
 }
+
+const CF_BLOCK = `<!DOCTYPE html><html><head><title>Attention Required! | Cloudflare</title></head><body><h1>Sorry, you have been blocked</h1><p>You are unable to access medium.com</p></body></html>`;
 
 function tempEnv() {
   return { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "tweb-pipe-")) };
@@ -225,5 +227,144 @@ describe("fetchImage", () => {
     await expect(
       fetchImage("https://ex.com/i.png", defaultConfig(), { fetchImpl }),
     ).rejects.toThrow(/HTTP 500/);
+  });
+});
+
+describe("blocked pages and reader mirror", () => {
+  beforeEach(() => {
+    resetRateLimits();
+  });
+
+  it("detects Cloudflare block pages", () => {
+    expect(isBlockedPage(CF_BLOCK)).toBe(true);
+    expect(isBlockedPage("<html><head><title>Just a moment...</title></head></html>")).toBe(true);
+    expect(isBlockedPage("<html><body><p>Normal article about Cloudflare</p></body></html>")).toBe(
+      false,
+    );
+  });
+
+  it("tries headless on HTTP 403 and uses it when it succeeds", async () => {
+    const fetchImpl = vi.fn(
+      async () => new Response("blocked", { status: 403 }),
+    ) as unknown as typeof fetch;
+    const fetchHeadless = vi.fn(
+      async () => `<html><body><p>${"recovered ".repeat(80)}</p></body></html>`,
+    );
+    const fetchMirror = vi.fn(async () => "<p>mirror</p>");
+    const result = await loadPage("https://ex.com/blocked", defaultConfig(), {
+      fetchImpl,
+      env: tempEnv(),
+      home: "/home/u",
+      fetchHeadless,
+      fetchMirror,
+    });
+    expect(result.source).toBe("headless");
+    expect(result.usedHeadless).toBe(true);
+    expect(fetchMirror).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the reader mirror when headless is also blocked", async () => {
+    const fetchImpl = vi.fn(
+      async () => new Response("blocked", { status: 403 }),
+    ) as unknown as typeof fetch;
+    const fetchHeadless = vi.fn(async () => CF_BLOCK);
+    const fetchMirror = vi.fn(
+      async (url: string) =>
+        `<html><body><p>${"mirrored content ".repeat(60)} for ${url}</p></body></html>`,
+    );
+    const result = await loadPage("https://ex.com/blocked", defaultConfig(), {
+      fetchImpl,
+      env: tempEnv(),
+      home: "/home/u",
+      fetchHeadless,
+      fetchMirror,
+    });
+    expect(fetchHeadless).toHaveBeenCalled();
+    expect(fetchMirror).toHaveBeenCalledWith("https://ex.com/blocked", expect.anything());
+    expect(result.source).toBe("mirror");
+    expect(result.usedHeadless).toBe(false);
+    expect(result.article.text).toContain("mirrored content");
+    expect(result.url).toBe("https://ex.com/blocked");
+  });
+
+  it("uses the mirror directly when headless is disabled", async () => {
+    const config = defaultConfig();
+    const disabled = { ...config, headless: { ...config.headless, enabled: false } };
+    const fetchImpl = vi.fn(
+      async () => new Response("blocked", { status: 403 }),
+    ) as unknown as typeof fetch;
+    const fetchHeadless = vi.fn(async () => "never");
+    const fetchMirror = vi.fn(
+      async () => `<html><body><p>${"mirror text ".repeat(60)}</p></body></html>`,
+    );
+    const result = await loadPage("https://ex.com/blocked", disabled, {
+      fetchImpl,
+      env: tempEnv(),
+      home: "/home/u",
+      fetchHeadless,
+      fetchMirror,
+    });
+    expect(fetchHeadless).not.toHaveBeenCalled();
+    expect(result.source).toBe("mirror");
+  });
+
+  it("fails with the HTTP status when the mirror is disabled", async () => {
+    const config = defaultConfig();
+    const disabled = { ...config, mirror: { ...config.mirror, enabled: false } };
+    const fetchImpl = vi.fn(
+      async () => new Response("blocked", { status: 403 }),
+    ) as unknown as typeof fetch;
+    await expect(
+      loadPage("https://ex.com/blocked", disabled, {
+        fetchImpl,
+        env: tempEnv(),
+        home: "/home/u",
+        fetchHeadless: async () => CF_BLOCK,
+      }),
+    ).rejects.toThrow(/HTTP 403/);
+  });
+
+  it("caches mirrored pages so the next load is served from cache", async () => {
+    const env = tempEnv();
+    const fetchImpl = vi.fn(
+      async () => new Response("blocked", { status: 403 }),
+    ) as unknown as typeof fetch;
+    const fetchMirror = vi.fn(
+      async () => `<html><body><p>${"mirrored ".repeat(80)}</p></body></html>`,
+    );
+    const deps = {
+      fetchImpl,
+      env,
+      home: "/home/u",
+      fetchHeadless: async () => CF_BLOCK,
+      fetchMirror,
+      now: () => 5000,
+    };
+    const first = await loadPage("https://ex.com/blocked", defaultConfig(), deps);
+    expect(first.source).toBe("mirror");
+    const second = await loadPage("https://ex.com/blocked", defaultConfig(), {
+      ...deps,
+      now: () => 6000,
+    });
+    expect(second.fromCache).toBe(true);
+    expect(second.source).toBe("http");
+    expect(fetchMirror).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports mirror failure in the combined error", async () => {
+    const fetchImpl = vi.fn(
+      async () => new Response("blocked", { status: 403 }),
+    ) as unknown as typeof fetch;
+    await expect(
+      loadPage("https://ex.com/blocked", defaultConfig(), {
+        fetchImpl,
+        env: tempEnv(),
+        home: "/home/u",
+        fetchHeadless: async () => CF_BLOCK,
+        fetchMirror: async () => {
+          throw new Error("mirror offline");
+        },
+      }),
+    ).rejects.toThrow(/HTTP 403.*mirror offline/);
   });
 });
