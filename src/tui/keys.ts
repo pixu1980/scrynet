@@ -15,7 +15,9 @@ export type KeyName =
   | "ctrl-c"
   | "ctrl-d"
   | "ctrl-t"
-  | "ctrl-w";
+  | "ctrl-w"
+  | "ctrl-l"
+  | "ctrl-r";
 
 export interface MouseKey {
   readonly name: "mouse";
@@ -52,6 +54,8 @@ const CONTROL_KEYS: Record<string, KeyName> = {
   "\x04": "ctrl-d",
   "\x18": "ctrl-t",
   "\x17": "ctrl-w",
+  "\x0c": "ctrl-l",
+  "\x12": "ctrl-r",
 };
 
 const ESC = "\x1b";

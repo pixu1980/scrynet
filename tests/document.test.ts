@@ -50,8 +50,6 @@ describe("buildDocument", () => {
     "",
     "---",
     "",
-    "## Links",
-    "[1] https://ex.com/a",
   ].join("\n");
 
   const images = [{ index: 1, alt: "pic", url: "https://ex.com/i.png" }];
@@ -64,13 +62,12 @@ describe("buildDocument", () => {
     expect(byText("const x = 1;")?.style).toBe("code");
     expect(byText("> quoted")?.style).toBe("quote");
     expect(byText("---")?.style).toBe("rule");
-    expect(byText("[1] https://ex.com/a")?.style).toBe("links");
   });
 
   it("records the image on its line", () => {
     const imageLine = doc.find((line) => line.style === "image");
     expect(imageLine?.image).toEqual(images[0]);
-    expect(imageLine?.text).toBe("[img 1: pic] https://ex.com/i.png");
+    expect(imageLine?.text).toBe("[image: pic]");
   });
 
   it("splits inline images out of text lines into image rows with reserved height", () => {
@@ -82,7 +79,7 @@ describe("buildDocument", () => {
       .filter(([, text]) => text.length > 0);
     expect(visible).toEqual([
       ["text", "Hello"],
-      ["image", "[img 1: pic] https://ex.com/i.png"],
+      ["image", "[image: pic]"],
       ["text", "world"],
     ]);
     expect(doc.filter((line) => line.text === "").length).toBe(IMAGE_ROWS - 1);
@@ -93,6 +90,52 @@ describe("buildDocument", () => {
     for (const line of narrow) {
       expect(line.text.length).toBeLessThanOrEqual(20);
     }
+  });
+});
+
+describe("buildDocument usability", () => {
+  it("drops the trailing Links section", () => {
+    const doc = buildDocument("# T\n\nBody\n\n## Links\n[1] https://ex.com/a", 80, []);
+    expect(doc.some((line) => line.text.includes("## Links"))).toBe(false);
+    expect(doc.some((line) => line.text.includes("https://ex.com/a"))).toBe(false);
+  });
+
+  it("filters Medium boilerplate lines", () => {
+    const md = [
+      "Member-only story",
+      "30 min read Dec 15, 2026",
+      "--",
+      "Read this story for free: [link][1]",
+      "Press enter or click to view image in full size",
+      "Real paragraph text",
+    ].join("\n");
+    const doc = buildDocument(md, 80, []);
+    const texts = doc.map((line) => line.text).join("\n");
+    expect(texts).not.toContain("Member-only story");
+    expect(texts).not.toContain("min read");
+    expect(texts).not.toContain("Read this story for free");
+    expect(texts).not.toContain("Press enter");
+    expect(texts).toContain("Real paragraph text");
+  });
+
+  it("treats a linked image as a single image row", () => {
+    const images = [{ index: 1, alt: "Fareed Khan", url: "https://ex.com/a.png" }];
+    const doc = buildDocument("[![Fareed Khan](https://ex.com/a.png)][2]", 80, images);
+    const visible = doc.filter((line) => line.text.length > 0);
+    expect(visible.map((line) => [line.style, line.text])).toEqual([
+      ["image", "[image: Fareed Khan]"],
+    ]);
+  });
+
+  it("can skip reserved image rows when inline images are unavailable", () => {
+    const doc = buildDocument(
+      "before\n\n![pic](https://ex.com/i.png)\n\nafter",
+      80,
+      [{ index: 1, alt: "pic", url: "https://ex.com/i.png" }],
+      { imageRows: 0 },
+    );
+    expect(doc.filter((line) => line.text === "").length).toBeLessThanOrEqual(2);
+    expect(doc.some((line) => line.style === "image")).toBe(true);
   });
 });
 

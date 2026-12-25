@@ -105,6 +105,9 @@ export interface AppOptions {
   readonly writeExport?: (markdown: string, title: string) => string;
 }
 
+const MARGIN = 2;
+const MAX_CONTENT_WIDTH = 88;
+
 const HELP_LINES = [
   "tweb help — press any key to close",
   "",
@@ -135,6 +138,10 @@ function blankTab(): Tab {
     history: [],
     historyIndex: -1,
   };
+}
+
+function lineIndent(indent: string, text: string): string {
+  return text.length > 0 ? `${indent}${text}` : "";
 }
 
 function truncate(text: string, width: number): string {
@@ -226,7 +233,9 @@ export class App {
     this.height = Math.max(4, height);
     for (const tab of this.tabList) {
       if (tab.markdown.length > 0) {
-        tab.doc = buildDocument(tab.markdown, this.contentWidth(), tab.images);
+        tab.doc = buildDocument(tab.markdown, this.contentWidth(), tab.images, {
+          imageRows: this.imageRows(),
+        });
       }
     }
     this.clampScroll();
@@ -253,9 +262,13 @@ export class App {
     return Math.max(1, this.height - 3);
   }
 
+  private imageRows(): number {
+    return this.protocolValue === "none" ? 0 : IMAGE_ROWS;
+  }
+
   /** Reading width: cap long lines so text stays comfortable to read. */
   private contentWidth(): number {
-    return Math.max(20, Math.min(this.width, 100));
+    return Math.max(20, Math.min(this.width - MARGIN * 2, MAX_CONTENT_WIDTH));
   }
 
   private maxScroll(): number {
@@ -310,7 +323,9 @@ export class App {
       return;
     }
     const markdown = articleToMarkdown(loaded.article);
-    const doc = buildDocument(markdown, this.contentWidth(), loaded.article.images);
+    const doc = buildDocument(markdown, this.contentWidth(), loaded.article.images, {
+      imageRows: this.imageRows(),
+    });
     this.selection = null;
     tab.url = loaded.url;
     tab.title = loaded.article.title;
@@ -526,7 +541,15 @@ export class App {
 
   private handleNormalKey(key: Key): void {
     const name = key.name;
-    if (name === "ctrl-c" || (name === "char" && key.char === "q")) {
+    if (name === "ctrl-c") {
+      if (this.selectionText().length > 0) {
+        this.copySelection();
+      } else {
+        this.quitFlag = true;
+      }
+      return;
+    }
+    if (name === "char" && key.char === "q") {
       this.quitFlag = true;
       return;
     }
@@ -558,7 +581,7 @@ export class App {
         this.scrollBy(-1);
         return;
       }
-      if (char === "d") {
+      if (char === " " || char === "d") {
         this.scrollBy(this.viewportRows());
         return;
       }
@@ -673,6 +696,19 @@ export class App {
       this.closeTab();
       return;
     }
+    if (key.name === "ctrl-l") {
+      this.selection = null;
+      this.modeValue = "address";
+      this.inputValue = this.tab.url;
+      return;
+    }
+    if (key.name === "ctrl-r") {
+      const url = this.tab.url;
+      if (url.length > 0) {
+        this.enqueue(() => this.navigate(url, { push: false }));
+      }
+      return;
+    }
     if (this.modeValue === "address") {
       this.handleAddressKey(key);
       return;
@@ -704,7 +740,7 @@ export class App {
       return null;
     }
     const length = visibleText(docLine.text, docLine.style, tab.links).length;
-    return { line: lineIndex, col: Math.max(0, Math.min(length, col)) };
+    return { line: lineIndex, col: Math.max(0, Math.min(length, col - MARGIN)) };
   }
 
   private selectionText(): string {
@@ -1009,31 +1045,55 @@ export class App {
 
   private addressLine(tab: Tab): string {
     if (this.modeValue === "address") {
-      return `> ${this.inputValue}█ [${this.activeTabIndex + 1}/${this.tabList.length}]`;
+      return ` > ${this.inputValue}█  [${this.activeTabIndex + 1}/${this.tabList.length}]`;
     }
     const label = tab.url.length > 0 ? tab.url : "about:blank";
     const title = tab.title.length > 0 ? ` — ${tab.title}` : "";
-    return ` ${label}${title} [${this.activeTabIndex + 1}/${this.tabList.length}]`;
+    return ` ${label}${title}  [${this.activeTabIndex + 1}/${this.tabList.length}]`;
+  }
+
+  private statusInfo(): string {
+    const tab = this.tab;
+    const parts: string[] = [];
+    if (tab.search.length > 0 && tab.matches.length > 0) {
+      parts.push(`match ${tab.matchIndex + 1}/${tab.matches.length}`);
+    }
+    const max = this.maxScroll();
+    const percent = max === 0 ? 100 : Math.round((tab.scroll / max) * 100);
+    parts.push(`${percent}%`);
+    return parts.join(" · ");
   }
 
   private statusLine(): string {
+    let left: string;
     if (this.modeValue === "search") {
-      return `/${this.inputValue}█`;
+      left = ` /${this.inputValue}█`;
+    } else if (this.modeValue === "bookmarks") {
+      left = " bookmarks — 1-9 open, esc close";
+    } else if (this.modeValue === "help") {
+      left = " help — any key closes";
+    } else if (this.message.length > 0) {
+      left = ` ${this.message}`;
+    } else {
+      left = " o open · / search · Ctrl-L url · ? help";
     }
-    if (this.modeValue === "bookmarks") {
-      return "bookmarks — 1-9 open, esc close";
-    }
-    if (this.modeValue === "help") {
-      return "help — any key closes";
-    }
-    if (this.message.length > 0) {
-      return this.message;
-    }
-    return "o open · / search · b/f back/forward · m bookmark · v list · E export · ? help";
+    const info = `${this.statusInfo()} `;
+    const room = Math.max(1, this.width - info.length - 1);
+    const truncated = truncate(left, room);
+    const gap = Math.max(1, this.width - truncated.length - info.length);
+    return `${truncated}${" ".repeat(gap)}${info}`;
+  }
+
+  private chromeRow(text: string): string {
+    const plain = truncate(text, this.width);
+    const padded =
+      plain.length < this.width ? plain + " ".repeat(this.width - plain.length) : plain;
+    return `\x1b[7m${padded}\x1b[0m`;
   }
 
   private viewportContent(tab: Tab, firstRow: number): ScreenRow[] {
     const viewport = this.viewportRows();
+    const indent = " ".repeat(MARGIN);
     if (this.modeValue === "bookmarks") {
       const lines = [
         "Bookmarks (esc to close)",
@@ -1042,10 +1102,15 @@ export class App {
           (bookmark, index) => `${index + 1}. ${bookmark.title} — ${bookmark.url}`,
         ),
       ];
-      return lines.slice(0, viewport).map((text) => ({ text, image: null }));
+      return lines
+        .slice(0, viewport)
+        .map((text) => ({ text: lineIndent(indent, text), image: null }));
     }
     if (this.modeValue === "help") {
-      return HELP_LINES.slice(0, viewport).map((text) => ({ text, image: null }));
+      return HELP_LINES.slice(0, viewport).map((text) => ({
+        text: lineIndent(indent, text),
+        image: null,
+      }));
     }
     const activeLine = tab.matches[tab.matchIndex];
     const rows: ScreenRow[] = [];
@@ -1062,7 +1127,7 @@ export class App {
       }
       if (line.style === "rule") {
         rows.push({
-          text: `\x1b[90m${"─".repeat(this.contentWidth())}\x1b[0m`,
+          text: `${indent}\x1b[90m${"─".repeat(this.contentWidth())}\x1b[0m`,
           image: null,
         });
         continue;
@@ -1077,7 +1142,14 @@ export class App {
         ...(selectionRange === undefined ? {} : { selection: selectionRange }),
       });
       if (styled.hits.length > 0) {
-        this.linkHits.set(firstRow + i, styled.hits);
+        this.linkHits.set(
+          firstRow + i,
+          styled.hits.map((hit) => ({
+            ...hit,
+            start: hit.start + MARGIN,
+            end: hit.end + MARGIN,
+          })),
+        );
       }
       const screenRow = firstRow + i;
       const fitsAboveStatus =
@@ -1086,7 +1158,11 @@ export class App {
         line.image === null || !fitsAboveStatus
           ? null
           : (this.imageEscapes.get(line.image.url) ?? null);
-      rows.push({ text: styled.text, image });
+      rows.push({
+        text: lineIndent(indent, styled.text),
+        image,
+        ...(image !== null ? { col: MARGIN + 1 } : {}),
+      });
     }
     return rows;
   }
@@ -1146,14 +1222,14 @@ export class App {
       return this.renderImageModal();
     }
     const rows: ScreenRow[] = [
-      { text: truncate(this.addressLine(tab), this.width), image: null },
-      { text: "─".repeat(this.width), image: null },
+      { text: this.chromeRow(this.addressLine(tab)), image: null },
+      { text: `\x1b[90m${"─".repeat(this.width)}\x1b[0m`, image: null },
     ];
     rows.push(...this.viewportContent(tab, 2));
     while (rows.length < height - 1) {
       rows.push({ text: "", image: null });
     }
-    rows.push({ text: truncate(this.statusLine(), this.width), image: null });
+    rows.push({ text: this.chromeRow(this.statusLine()), image: null });
     return rows.slice(0, height);
   }
 }

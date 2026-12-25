@@ -129,11 +129,9 @@ describe("image protocol detection", () => {
 describe("image rendering", () => {
   it("builds an alt-text placeholder with the URL", () => {
     expect(placeholderFor({ index: 2, alt: "A photo", url: "https://ex.com/p.png" })).toBe(
-      "[img 2: A photo] https://ex.com/p.png",
+      "[image: A photo]",
     );
-    expect(placeholderFor({ index: 1, alt: "", url: "https://ex.com/p.png" })).toBe(
-      "[img 1] https://ex.com/p.png",
-    );
+    expect(placeholderFor({ index: 1, alt: "", url: "https://ex.com/p.png" })).toBe("[image]");
   });
 
   it("builds a kitty graphics escape with quiet mode, cursor hold and base64 PNG payload", () => {

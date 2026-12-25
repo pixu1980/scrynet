@@ -25,10 +25,12 @@ Requires Node 22+ and an interactive terminal (TTY) for browsing.
 
 | Key | Action |
 | --- | --- |
-| `o` / click URL bar | edit the current URL manually |
+| `o` / `Ctrl-L` / click URL bar | edit the current URL (prefilled, cursor at end) |
 | `/` | search in page (`Enter` confirm, `n`/`N` next/prev) |
 | `j` `k` `d` `u` `g` `G` | scroll line / page / top / bottom |
 | `b` `f` | back / forward |
+| `Ctrl-R` | reload current page |
+| `Space` `d` `u` | page down / page up |
 | `m` | toggle bookmark |
 | `v` | bookmarks list (`1-9` opens, `Esc` closes) |
 | `Ctrl-T` `Ctrl-W` | new tab / close tab (Chrome-style) |
@@ -37,7 +39,8 @@ Requires Node 22+ and an interactive terminal (TTY) for browsing.
 | `E` | export current page markdown to `<slug>.md` in cwd |
 | Mouse | click URL bar to edit; click a link to follow it in tweb; click an image to open a centered zoom modal (click outside or `Esc` closes it); drag to select rendered text (release copies it to the clipboard via OSC 52; `Esc` clears selection); wheel scrolls 3 lines |
 | `1-9` | follow numbered link |
-| `?` | help, `q` or `Ctrl-C` quit |
+| `Ctrl-C` | copy current selection; quit when there is no selection |
+| `?` | help, `q` quit |
 
 ## How it works
 
@@ -58,13 +61,19 @@ Requires Node 22+ and an interactive terminal (TTY) for browsing.
    `mirror.baseUrl` (e.g. `https://freedium.cfd/`). Set `mirror.enabled` to
    `false` to stay fully direct. Mirrored pages are cached under the original
    URL and the status bar shows `Loaded via reader mirror`.
-4. **Render** — HTML becomes markdown with numbered link references; the TUI
-   renders it with ANSI styles (bold, italic, heading levels by color/underline,
-   quotes with bar, bullets, code blocks, full-width rules, dim link list),
-   caps line length at 100 columns and emits OSC 8 links. Clicking a link with
-   the mouse navigates inside tweb (SGR mouse tracking, released on exit); in
-   terminals that activate OSC 8 hyperlinks the URL also opens in the system
-   browser. Inline images (also inside paragraphs) reserve 8 rows and render
+4. **Render** — HTML becomes markdown; the TUI renders it with ANSI styles
+   (bold, italic, heading levels by color/underline, quotes with bar, bullets,
+   code blocks, full-width rules), a 2-column left margin with lines capped at
+   88 columns, reverse-video address and status bars (status shows scroll
+   percent, search match counter and notices) and OSC 8 links. Link-list
+   sections and Medium boilerplate lines (member-only label, read time,
+   "Read this story for free", "Press enter or click to view image") are
+   filtered from the TUI view while `--export` keeps the full markdown with
+   its Links section. Clicking a link with the mouse navigates inside tweb
+   (SGR mouse tracking, released on exit); in terminals that activate OSC 8
+   hyperlinks the URL also opens in the system browser. Inline images (also
+   inside paragraphs; a linked image counts as one image) reserve 8 rows when
+   a terminal image protocol is available (0 rows otherwise) and render
    as kitty graphics, iTerm2 inline images or sixel. Their pixel dimensions
    preserve the aspect ratio: columns/rows are fitted to a 8-row box assuming
    a 2:1 cell aspect (a square image is 16 columns × 8 rows). PNG/JPEG are

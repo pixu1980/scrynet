@@ -29,8 +29,7 @@ export function detectImageProtocol(env: NodeJS.ProcessEnv, isTTY: boolean): Ima
 
 /** Alt-text placeholder shown when inline images are unavailable. */
 export function placeholderFor(image: { index: number; alt: string; url: string }): string {
-  const alt = image.alt.length > 0 ? `: ${image.alt}` : "";
-  return `[img ${image.index}${alt}] ${image.url}`;
+  return image.alt.length > 0 ? `[image: ${image.alt}]` : "[image]";
 }
 
 /** Wrap an escape sequence for tmux passthrough by doubling every ESC. */

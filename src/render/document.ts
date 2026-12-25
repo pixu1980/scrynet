@@ -12,11 +12,30 @@ export interface DocLine {
 /** Number of terminal rows reserved by an image block. */
 export const IMAGE_ROWS = 8;
 
+const NOISE_PATTERNS: readonly RegExp[] = [
+  /^member-only story$/i,
+  /^\d+\s+min read\b/i,
+  /^--$/,
+  /^read this story for free\b/i,
+  /^press enter or click to view image in full size$/i,
+  /^open in app$/i,
+  /^follow$/i,
+  /^sign in$/i,
+  /^sign up$/i,
+  /^share$/i,
+  /^listen$/i,
+];
+
+function isNoiseLine(line: string): boolean {
+  const trimmed = line.trim();
+  return NOISE_PATTERNS.some((pattern) => pattern.test(trimmed));
+}
+
 const INLINE_IMAGE = /!\[([^\]]*)\]\(([^)]+)\)/g;
 
-function pushImage(out: DocLine[], image: PageImage): void {
+function pushImage(out: DocLine[], image: PageImage, rows: number): void {
   out.push({ text: placeholderFor(image), style: "image", image });
-  for (let i = 1; i < IMAGE_ROWS; i += 1) {
+  for (let i = 1; i < rows; i += 1) {
     out.push({ text: "", style: "text", image: null });
   }
 }
@@ -33,6 +52,7 @@ function pushTextOrInlineImages(
   style: DocStyle,
   width: number,
   byUrl: ReadonlyMap<string, PageImage>,
+  rows: number,
 ): void {
   let lastIndex = 0;
   let found = false;
@@ -45,7 +65,7 @@ function pushTextOrInlineImages(
     }
     const alt = match[1] ?? "";
     const url = match[2] ?? "";
-    pushImage(out, byUrl.get(url) ?? { index: 0, alt, url });
+    pushImage(out, byUrl.get(url) ?? { index: 0, alt, url }, rows);
     lastIndex = start + match[0].length;
   }
   if (!found) {
@@ -134,47 +154,57 @@ function styleOf(line: string, inLinks: boolean): DocStyle {
 }
 
 /** Turn clean markdown into wrapped, styled document lines for the viewport. */
+export interface BuildDocumentOptions {
+  readonly imageRows?: number;
+}
+
 export function buildDocument(
   markdown: string,
   width: number,
   images: readonly PageImage[],
+  options: BuildDocumentOptions = {},
 ): DocLine[] {
   const byUrl = new Map(images.map((image) => [image.url, image]));
+  const rows = Math.max(0, options.imageRows ?? IMAGE_ROWS);
   const lines: DocLine[] = [];
   let inCode = false;
-  let inLinks = false;
   for (const raw of markdown.split("\n")) {
     const line = raw.replace(/\s+$/, "");
-    if (line.startsWith("```")) {
-      inCode = !inCode;
-      continue;
-    }
     if (inCode) {
+      if (line.startsWith("```")) {
+        inCode = false;
+        continue;
+      }
       lines.push({ text: line, style: "code", image: null });
       continue;
+    }
+    if (line.startsWith("```")) {
+      inCode = true;
+      continue;
+    }
+    if (line.trim() === "## Links") {
+      break;
     }
     if (line.trim().length === 0) {
       lines.push({ text: "", style: "text", image: null });
       continue;
     }
-    if (line.trim() === "## Links") {
-      inLinks = true;
-      lines.push({ text: "## Links", style: "heading", image: null });
+    if (isNoiseLine(line)) {
       continue;
     }
-    const imageMatch = /^!\[([^\]]*)\]\(([^)]+)\)$/.exec(line.trim());
-    if (imageMatch !== null) {
-      const alt = imageMatch[1] ?? "";
-      const url = imageMatch[2] ?? "";
-      pushImage(lines, byUrl.get(url) ?? { index: 0, alt, url });
+    const linkedImage = /^\[?!\[([^\]]*)\]\(([^)]+)\)\]?(?:\[\d+\])?$/.exec(line.trim());
+    if (linkedImage !== null) {
+      const alt = linkedImage[1] ?? "";
+      const url = linkedImage[2] ?? "";
+      pushImage(lines, byUrl.get(url) ?? { index: 0, alt, url }, rows);
       continue;
     }
-    const style = styleOf(line, inLinks);
+    const style = styleOf(line, false);
     if (style === "rule") {
       lines.push({ text: line, style, image: null });
       continue;
     }
-    pushTextOrInlineImages(lines, line, style, width, byUrl);
+    pushTextOrInlineImages(lines, line, style, width, byUrl, rows);
   }
   return lines;
 }
