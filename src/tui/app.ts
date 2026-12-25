@@ -9,7 +9,7 @@ import { sanitizeUrl } from "../fetch/url.js";
 import { buildDocument, type DocLine, findMatches } from "../render/document.js";
 import { type ImageProtocol, imageEscape } from "../render/images.js";
 import { articleToMarkdown } from "../render/markdown.js";
-import { renderLine } from "../render/style.js";
+import { type LinkHit, renderLineWithHits } from "../render/style.js";
 import {
   appendHistory,
   type Bookmark,
@@ -21,7 +21,7 @@ import {
   saveSession,
   toggleBookmark,
 } from "../state/state.js";
-import type { Key } from "./keys.js";
+import type { Key, MouseKey } from "./keys.js";
 import { parseKeys } from "./keys.js";
 
 export type AppMode = "normal" | "address" | "search" | "bookmarks" | "help";
@@ -142,6 +142,7 @@ export class App {
   private bookmarks: Bookmark[];
   private historyEntries: HistoryEntry[];
   private readonly imageEscapes = new Map<string, string | null>();
+  private readonly linkHits = new Map<number, readonly LinkHit[]>();
 
   constructor(options: AppOptions) {
     this.config = options.config;
@@ -184,7 +185,7 @@ export class App {
     this.height = Math.max(4, height);
     for (const tab of this.tabList) {
       if (tab.markdown.length > 0) {
-        tab.doc = buildDocument(tab.markdown, this.width, tab.images);
+        tab.doc = buildDocument(tab.markdown, this.contentWidth(), tab.images);
       }
     }
     this.clampScroll();
@@ -209,6 +210,11 @@ export class App {
 
   private viewportRows(): number {
     return Math.max(1, this.height - 3);
+  }
+
+  /** Reading width: cap long lines so text stays comfortable to read. */
+  private contentWidth(): number {
+    return Math.max(20, Math.min(this.width, 100));
   }
 
   private maxScroll(): number {
@@ -263,7 +269,7 @@ export class App {
       return;
     }
     const markdown = articleToMarkdown(loaded.article);
-    const doc = buildDocument(markdown, this.width, loaded.article.images);
+    const doc = buildDocument(markdown, this.contentWidth(), loaded.article.images);
     tab.url = loaded.url;
     tab.title = loaded.article.title;
     tab.markdown = markdown;
@@ -592,6 +598,10 @@ export class App {
 
   /** Dispatch one parsed key event according to the current mode. */
   handleKey(key: Key): void {
+    if (key.name === "mouse") {
+      this.handleMouse(key);
+      return;
+    }
     if (this.modeValue === "address") {
       this.handleAddressKey(key);
       return;
@@ -609,6 +619,34 @@ export class App {
       return;
     }
     this.handleNormalKey(key);
+  }
+
+  private handleMouse(event: MouseKey): void {
+    if (event.release) {
+      return;
+    }
+    if ((event.button & 64) !== 0) {
+      const up = (event.button & 1) === 0;
+      this.scrollBy(up ? -3 : 3);
+      return;
+    }
+    if ((event.button & 3) !== 0) {
+      return;
+    }
+    if (this.modeValue !== "normal") {
+      return;
+    }
+    const row = event.y - 1;
+    const column = event.x - 1;
+    const hits = this.linkHits.get(row);
+    if (hits === undefined) {
+      return;
+    }
+    const hit = hits.find((candidate) => column >= candidate.start && column < candidate.end);
+    if (hit === undefined) {
+      return;
+    }
+    this.enqueue(() => this.navigate(hit.url, { push: true }));
   }
 
   /** Parse a raw stdin chunk and dispatch every key in order. */
@@ -672,7 +710,7 @@ export class App {
     return "o open · / search · b/f back/forward · m bookmark · v list · E export · ? help";
   }
 
-  private viewportContent(tab: Tab): ScreenRow[] {
+  private viewportContent(tab: Tab, firstRow: number): ScreenRow[] {
     const viewport = this.viewportRows();
     if (this.modeValue === "bookmarks") {
       const lines = [
@@ -696,15 +734,25 @@ export class App {
         rows.push({ text: "", image: null });
         continue;
       }
+      if (line.style === "rule") {
+        rows.push({
+          text: `\x1b[90m${"─".repeat(this.contentWidth())}\x1b[0m`,
+          image: null,
+        });
+        continue;
+      }
       const search =
         tab.search.length > 0 ? { query: tab.search, active: docIndex === activeLine } : undefined;
-      const text = renderLine(line.text, {
+      const styled = renderLineWithHits(line.text, {
         style: line.style,
         links: tab.links,
         ...(search === undefined ? {} : { search }),
       });
+      if (styled.hits.length > 0) {
+        this.linkHits.set(firstRow + i, styled.hits);
+      }
       const image = line.image === null ? null : (this.imageEscapes.get(line.image.url) ?? null);
-      rows.push({ text, image });
+      rows.push({ text: styled.text, image });
     }
     return rows;
   }
@@ -713,11 +761,12 @@ export class App {
   render(): ScreenRow[] {
     const tab = this.tab;
     const height = Math.max(4, this.height);
+    this.linkHits.clear();
     const rows: ScreenRow[] = [
       { text: truncate(this.addressLine(tab), this.width), image: null },
       { text: "─".repeat(this.width), image: null },
     ];
-    rows.push(...this.viewportContent(tab));
+    rows.push(...this.viewportContent(tab, 2));
     while (rows.length < height - 1) {
       rows.push({ text: "", image: null });
     }

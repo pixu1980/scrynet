@@ -41,7 +41,7 @@ export function runTerminal(app: App): Promise<void> {
   app.resize(cols, rows);
   stdin.setRawMode(true);
   stdin.resume();
-  stdout.write(`\x1b[?1049h\x1b[?25l\x1b[2J`);
+  stdout.write(`\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h\x1b[2J`);
 
   return new Promise<void>((resolve) => {
     let done = false;
@@ -52,7 +52,7 @@ export function runTerminal(app: App): Promise<void> {
         return;
       }
       done = true;
-      stdout.write("\x1b[?25h\x1b[?1049l");
+      stdout.write("\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l");
       stdin.setRawMode(false);
       stdin.pause();
       stdin.off("data", onData);

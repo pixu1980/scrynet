@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { renderLine } from "../src/render/style.js";
+import { renderLine, renderLineWithHits } from "../src/render/style.js";
 
 const links = [
   { index: 1, text: "next", url: "https://ex.com/next" },
@@ -11,11 +11,15 @@ describe("renderLine", () => {
     expect(renderLine("plain text", { style: "text", links: [] })).toBe("plain text");
   });
 
-  it("styles headings without the hash marker", () => {
-    const out = renderLine("## Section title", { style: "heading", links: [] });
-    expect(out).not.toContain("#");
-    expect(out).toContain("Section title");
-    expect(out).toContain("\x1b[1;36m");
+  it("styles headings without the hash marker, by level", () => {
+    const h2 = renderLine("## Section title", { style: "heading", links: [] });
+    expect(h2).not.toContain("#");
+    expect(h2).toContain("Section title");
+    expect(h2).toContain("\x1b[1;36m");
+    const h1 = renderLine("# Page title", { style: "heading", links: [] });
+    expect(h1).toContain("\x1b[1;4;96mPage title");
+    const h3 = renderLine("### Small title", { style: "heading", links: [] });
+    expect(h3).toContain("\x1b[1mSmall title");
   });
 
   it("renders quote markers and list bullets", () => {
@@ -23,16 +27,16 @@ describe("renderLine", () => {
     expect(quote).toContain("│ quoted words");
     expect(quote).toContain("\x1b[3;90m");
     const bullet = renderLine("- first item", { style: "list", links: [] });
-    expect(bullet).toContain("• first item");
+    expect(bullet).toContain("\x1b[36m• \x1b[39mfirst item");
     const ordered = renderLine("1. ordered item", { style: "list", links: [] });
-    expect(ordered).toContain("1. ordered item");
+    expect(ordered).toContain("\x1b[90m1. \x1b[39mordered item");
   });
 
   it("wraps reference links in OSC 8 with underline and a dim reference number", () => {
     const out = renderLine("see [next][1] now", { style: "text", links });
     expect(out).toContain("\x1b]8;;https://ex.com/next\x1b\\");
     expect(out).toContain("\x1b]8;;\x1b\\");
-    expect(out).toContain("\x1b[4mnext\x1b[24m");
+    expect(out).toContain("\x1b[4;94mnext\x1b[24;39m");
     expect(out).toContain("[1]");
     expect(out).toContain("see ");
     expect(out).toContain(" now");
@@ -41,7 +45,7 @@ describe("renderLine", () => {
   it("renders inline links with OSC 8 using the inline URL", () => {
     const out = renderLine("go [there](https://inline.ex/x)", { style: "text", links: [] });
     expect(out).toContain("\x1b]8;;https://inline.ex/x\x1b\\");
-    expect(out).toContain("\x1b[4mthere\x1b[24m");
+    expect(out).toContain("\x1b[4;94mthere\x1b[24;39m");
   });
 
   it("keeps unknown reference numbers as plain text", () => {
@@ -106,5 +110,32 @@ describe("renderLine", () => {
   it("styles link-list and rule rows dimmed", () => {
     expect(renderLine("[1] https://ex.com/next", { style: "links", links })).toContain("\x1b[90m");
     expect(renderLine("---", { style: "rule", links: [] })).toContain("\x1b[90m");
+  });
+});
+
+describe("renderLineWithHits", () => {
+  it("returns no hits for plain lines", () => {
+    expect(renderLineWithHits("plain", { style: "text", links }).hits).toEqual([]);
+  });
+
+  it("returns link hit columns covering visible link text and its reference number", () => {
+    const out = renderLineWithHits("see [next][1] now", { style: "text", links });
+    expect(out.hits).toEqual([{ start: 4, end: 11, url: "https://ex.com/next", index: 1 }]);
+    expect(out.text).toContain("\x1b]8;;https://ex.com/next\x1b\\");
+  });
+
+  it("accounts for quote and bullet prefixes in hit columns", () => {
+    const quote = renderLineWithHits("> go [there](https://inline.ex/x)", {
+      style: "quote",
+      links: [],
+    });
+    expect(quote.hits).toEqual([{ start: 5, end: 10, url: "https://inline.ex/x", index: null }]);
+    const bullet = renderLineWithHits("- [next][1]", { style: "list", links });
+    expect(bullet.hits).toEqual([{ start: 2, end: 9, url: "https://ex.com/next", index: 1 }]);
+  });
+
+  it("accounts for heading prefix removal when computing hits", () => {
+    const out = renderLineWithHits("## Read [next][1]", { style: "heading", links });
+    expect(out.hits[0]?.start).toBe(5);
   });
 });

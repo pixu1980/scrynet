@@ -51,3 +51,24 @@ describe("parseKeys", () => {
     ]);
   });
 });
+
+describe("parseKeys mouse", () => {
+  it("parses SGR mouse press, release and wheel events", () => {
+    expect(parseKeys("\x1b[<0;12;5M")).toEqual([
+      { name: "mouse", button: 0, x: 12, y: 5, release: false },
+    ]);
+    expect(parseKeys("\x1b[<0;12;5m")).toEqual([
+      { name: "mouse", button: 0, x: 12, y: 5, release: true },
+    ]);
+    expect(parseKeys("\x1b[<64;3;4M")).toEqual([
+      { name: "mouse", button: 64, x: 3, y: 4, release: false },
+    ]);
+    expect(parseKeys("\x1b[<65;3;4M")).toEqual([
+      { name: "mouse", button: 65, x: 3, y: 4, release: false },
+    ]);
+  });
+
+  it("ignores malformed mouse sequences", () => {
+    expect(parseKeys("\x1b[<0;12M")).toEqual([]);
+  });
+});

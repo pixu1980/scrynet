@@ -15,7 +15,16 @@ export type KeyName =
   | "ctrl-c"
   | "ctrl-d";
 
-export type Key = { readonly name: KeyName } | { readonly name: "char"; readonly char: string };
+export interface MouseKey {
+  readonly name: "mouse";
+  readonly button: number;
+  readonly x: number;
+  readonly y: number;
+  readonly release: boolean;
+}
+
+export type Key =
+  { readonly name: KeyName } | { readonly name: "char"; readonly char: string } | MouseKey;
 
 const CSI_KEYS: Record<string, KeyName> = {
   A: "up",
@@ -69,6 +78,45 @@ function readCsi(rest: string): CsiMatch | null {
   return null;
 }
 
+interface MouseMatch {
+  readonly button: number;
+  readonly x: number;
+  readonly y: number;
+  readonly release: boolean;
+  readonly length: number;
+}
+
+function readSgrMouse(rest: string): MouseMatch | null {
+  if (!rest.startsWith(`${ESC}[<`)) {
+    return null;
+  }
+  let index = 3;
+  let body = "";
+  while (index < rest.length) {
+    const char = rest[index] ?? "";
+    if ((char >= "0" && char <= "9") || char === ";") {
+      body += char;
+      index += 1;
+      continue;
+    }
+    if (char === "M" || char === "m") {
+      const parts = body.split(";");
+      if (parts.length !== 3) {
+        return null;
+      }
+      const button = Number(parts[0]);
+      const x = Number(parts[1]);
+      const y = Number(parts[2]);
+      if (![button, x, y].every((value) => Number.isInteger(value))) {
+        return null;
+      }
+      return { button, x, y, release: char === "m", length: index + 1 };
+    }
+    return null;
+  }
+  return null;
+}
+
 function readSs3(rest: string): { final: string; length: number } | null {
   if (!rest.startsWith(`${ESC}O`) || rest.length < 3) {
     return null;
@@ -97,6 +145,30 @@ export function parseKeys(chunk: string): Key[] {
   while (index < chunk.length) {
     const rest = chunk.slice(index);
     if (rest.startsWith(ESC)) {
+      if (rest.startsWith(`${ESC}[<`)) {
+        const mouse = readSgrMouse(rest);
+        if (mouse !== null) {
+          keys.push({
+            name: "mouse",
+            button: mouse.button,
+            x: mouse.x,
+            y: mouse.y,
+            release: mouse.release,
+          });
+          index += mouse.length;
+        } else {
+          let skip = 3;
+          while (skip < rest.length) {
+            const char = rest[skip] ?? "";
+            skip += 1;
+            if (char >= "A" && char <= "z") {
+              break;
+            }
+          }
+          index += skip;
+        }
+        continue;
+      }
       const csi = readCsi(rest);
       if (csi !== null) {
         const name = csiKey(csi.body, csi.final);

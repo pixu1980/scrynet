@@ -12,15 +12,34 @@ export interface StyleOptions {
   readonly search?: SearchHighlight;
 }
 
+export interface LinkHit {
+  readonly start: number;
+  readonly end: number;
+  readonly url: string;
+  readonly index: number | null;
+}
+
+export interface StyledLine {
+  readonly text: string;
+  readonly hits: readonly LinkHit[];
+}
+
 interface Token {
   readonly text: string;
   readonly open: string;
   readonly close: string;
   readonly href: string | null;
+  readonly linkIndex: number | null;
 }
 
-const BASE_SGR: Record<DocStyle, string> = {
-  heading: "\x1b[1;36m",
+interface DraftHit {
+  start: number;
+  end: number;
+  url: string;
+  index: number | null;
+}
+
+const BASE_SGR: Record<Exclude<DocStyle, "heading">, string> = {
   text: "",
   code: "\x1b[32m",
   quote: "\x1b[3;90m",
@@ -30,6 +49,10 @@ const BASE_SGR: Record<DocStyle, string> = {
   links: "\x1b[90m",
 };
 
+const LINK_OPEN = "\x1b[4;94m";
+const LINK_CLOSE = "\x1b[24;39m";
+const REF_OPEN = "\x1b[90m";
+const REF_CLOSE = "\x1b[39m";
 const OSC8_CLOSE = "\x1b]8;;\x1b\\";
 
 function stripControl(value: string): string {
@@ -51,23 +74,59 @@ function safeUrl(raw: string): string | null {
   return value.replace(/ /g, "%20");
 }
 
-function prepare(text: string, style: DocStyle): { prefix: string; body: string } {
+interface Prepared {
+  readonly base: string;
+  readonly prefix: Token | null;
+  readonly body: string;
+}
+
+function token(
+  text: string,
+  open: string,
+  close: string,
+  href: string | null,
+  linkIndex: number | null,
+): Token {
+  return { text, open, close, href, linkIndex };
+}
+
+function prepare(text: string, style: DocStyle): Prepared {
   if (style === "heading") {
-    return { prefix: "", body: text.replace(/^#{1,6}\s+/, "") };
+    const match = /^(#{1,6})\s+/.exec(text);
+    const level = match?.[1]?.length ?? 2;
+    const body = match === null ? text : text.slice(match[0].length);
+    const base = level <= 1 ? "\x1b[1;4;96m" : level === 2 ? "\x1b[1;36m" : "\x1b[1m";
+    return { base, prefix: null, body };
   }
   if (style === "quote") {
-    return { prefix: "│ ", body: text.replace(/^>\s?/, "") };
+    return {
+      base: BASE_SGR.quote,
+      prefix: token("│ ", "", "", null, null),
+      body: text.replace(/^>\s?/, ""),
+    };
   }
   if (style === "list") {
     if (/^[-*+]\s/.test(text)) {
-      return { prefix: "• ", body: text.slice(2) };
+      return {
+        base: "",
+        prefix: token("• ", "\x1b[36m", "\x1b[39m", null, null),
+        body: text.slice(2),
+      };
     }
-    return { prefix: "", body: text };
+    const ordered = /^(\d+\.)\s+/.exec(text);
+    if (ordered !== null) {
+      return {
+        base: "",
+        prefix: token(`${ordered[1]} `, REF_OPEN, REF_CLOSE, null, null),
+        body: text.slice(ordered[0].length),
+      };
+    }
+    return { base: "", prefix: null, body: text };
   }
   if (style === "rule") {
-    return { prefix: "", body: text.replace(/^-{3,}$/, "───") };
+    return { base: BASE_SGR.rule, prefix: null, body: text.replace(/^-{3,}$/, "───") };
   }
-  return { prefix: "", body: text };
+  return { base: BASE_SGR[style], prefix: null, body: text };
 }
 
 function tokenize(body: string, linksByIndex: Map<number, PageLink>): Token[] {
@@ -75,7 +134,7 @@ function tokenize(body: string, linksByIndex: Map<number, PageLink>): Token[] {
   let plain = "";
   const flush = () => {
     if (plain.length > 0) {
-      tokens.push({ text: plain, open: "", close: "", href: null });
+      tokens.push(token(plain, "", "", null, null));
       plain = "";
     }
   };
@@ -84,17 +143,13 @@ function tokenize(body: string, linksByIndex: Map<number, PageLink>): Token[] {
     const rest = body.slice(index);
     const reference = /^\[([^\]]+)\]\[(\d+)\]/.exec(rest);
     if (reference !== null) {
-      const link = linksByIndex.get(Number(reference[2]));
+      const linkNumber = Number(reference[2]);
+      const link = linksByIndex.get(linkNumber);
       const href = link === undefined ? null : safeUrl(link.url);
       if (href !== null) {
         flush();
-        tokens.push({ text: reference[1] ?? "", open: "\x1b[4m", close: "\x1b[24m", href });
-        tokens.push({
-          text: `[${reference[2]}]`,
-          open: "\x1b[90m",
-          close: "\x1b[39m",
-          href: null,
-        });
+        tokens.push(token(reference[1] ?? "", LINK_OPEN, LINK_CLOSE, href, linkNumber));
+        tokens.push(token(`[${reference[2]}]`, REF_OPEN, REF_CLOSE, href, linkNumber));
         index += reference[0].length;
         continue;
       }
@@ -104,7 +159,7 @@ function tokenize(body: string, linksByIndex: Map<number, PageLink>): Token[] {
       const href = safeUrl(inlineLink[2] ?? "");
       if (href !== null) {
         flush();
-        tokens.push({ text: inlineLink[1] ?? "", open: "\x1b[4m", close: "\x1b[24m", href });
+        tokens.push(token(inlineLink[1] ?? "", LINK_OPEN, LINK_CLOSE, href, null));
         index += inlineLink[0].length;
         continue;
       }
@@ -112,21 +167,21 @@ function tokenize(body: string, linksByIndex: Map<number, PageLink>): Token[] {
     const bold = /^\*\*([^*]+)\*\*/.exec(rest);
     if (bold !== null) {
       flush();
-      tokens.push({ text: bold[1] ?? "", open: "\x1b[1m", close: "\x1b[22m", href: null });
+      tokens.push(token(bold[1] ?? "", "\x1b[1m", "\x1b[22m", null, null));
       index += bold[0].length;
       continue;
     }
     const italic = /^\*([^*]+)\*/.exec(rest);
     if (italic !== null) {
       flush();
-      tokens.push({ text: italic[1] ?? "", open: "\x1b[3m", close: "\x1b[23m", href: null });
+      tokens.push(token(italic[1] ?? "", "\x1b[3m", "\x1b[23m", null, null));
       index += italic[0].length;
       continue;
     }
     const code = /^`([^`]+)`/.exec(rest);
     if (code !== null) {
       flush();
-      tokens.push({ text: code[1] ?? "", open: "\x1b[36m", close: "\x1b[39m", href: null });
+      tokens.push(token(code[1] ?? "", "\x1b[36m", "\x1b[39m", null, null));
       index += code[0].length;
       continue;
     }
@@ -165,40 +220,60 @@ function highlightText(text: string, search: SearchHighlight | undefined): strin
 
 /**
  * Render one document line with ANSI styling, OSC 8 clickable links and
- * optional search highlighting applied to the visible text.
+ * optional search highlighting. Also returns the visible column ranges of
+ * every link so the TUI can hit-test mouse clicks.
  */
-export function renderLine(text: string, options: StyleOptions): string {
+export function renderLineWithHits(text: string, options: StyleOptions): StyledLine {
   const clean = stripControl(text);
-  const { prefix, body } = prepare(clean, options.style);
-  const base = BASE_SGR[options.style];
+  if (clean.length === 0) {
+    return { text: "", hits: [] };
+  }
+  const { base, prefix, body } = prepare(clean, options.style);
   const linksByIndex = new Map(options.links.map((link) => [link.index, link]));
   const tokens = tokenize(body, linksByIndex);
-  if (prefix.length > 0) {
-    tokens.unshift({ text: prefix, open: "", close: "", href: null });
+  if (prefix !== null) {
+    tokens.unshift(prefix);
   }
   let out = base;
   let activeHref: string | null = null;
   let reapplyBase = false;
-  for (const token of tokens) {
-    if (token.href !== activeHref) {
+  let column = 0;
+  const hits: DraftHit[] = [];
+  for (const part of tokens) {
+    if (part.href !== activeHref) {
       if (activeHref !== null) {
         out += OSC8_CLOSE;
       }
-      if (token.href !== null) {
-        out += `\x1b]8;;${token.href}\x1b\\`;
+      if (part.href !== null) {
+        out += `\x1b]8;;${part.href}\x1b\\`;
       }
-      activeHref = token.href;
+      activeHref = part.href;
     }
     if (reapplyBase) {
       out += base;
       reapplyBase = false;
     }
-    out += token.open;
-    out += highlightText(token.text, options.search);
-    out += token.close;
-    if (token.close.length > 0) {
+    out += part.open;
+    out += highlightText(part.text, options.search);
+    out += part.close;
+    if (part.close.length > 0) {
       reapplyBase = true;
     }
+    const length = Array.from(part.text).length;
+    if (part.href !== null) {
+      const last = hits[hits.length - 1];
+      if (last !== undefined && last.url === part.href && last.end === column) {
+        last.end = column + length;
+      } else {
+        hits.push({
+          start: column,
+          end: column + length,
+          url: part.href,
+          index: part.linkIndex,
+        });
+      }
+    }
+    column += length;
   }
   if (activeHref !== null) {
     out += OSC8_CLOSE;
@@ -206,5 +281,10 @@ export function renderLine(text: string, options: StyleOptions): string {
   if (base.length > 0 || reapplyBase) {
     out += "\x1b[0m";
   }
-  return out;
+  return { text: out, hits: hits.map((hit) => ({ ...hit })) };
+}
+
+/** Render one document line with ANSI styling and OSC 8 clickable links. */
+export function renderLine(text: string, options: StyleOptions): string {
+  return renderLineWithHits(text, options).text;
 }

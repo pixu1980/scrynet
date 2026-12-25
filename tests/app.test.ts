@@ -73,7 +73,7 @@ describe("App navigation and rendering", () => {
     expect(app.activeTab.url).toBe("https://ex.com/a");
     const screen = app.render();
     expect(screen[0]?.text).toContain("https://ex.com/a");
-    expect(screen.some((row) => row.text.includes("\x1b[1;36mTest Page"))).toBe(true);
+    expect(screen.some((row) => row.text.includes("\x1b[1;4;96mTest Page"))).toBe(true);
   });
 
   it("renders markdown with ANSI styling and OSC 8 clickable links", async () => {
@@ -92,7 +92,7 @@ describe("App navigation and rendering", () => {
     const rows = app.render().map((row) => row.text);
     expect(rows.some((text) => text.includes("\x1b[1mbold\x1b[22m"))).toBe(true);
     expect(rows.some((text) => text.includes("\x1b]8;;https://ex.com/next\x1b\\"))).toBe(true);
-    expect(rows.some((text) => text.includes("\x1b[4mnext\x1b[24m"))).toBe(true);
+    expect(rows.some((text) => text.includes("\x1b[4;94mnext\x1b[24;39m"))).toBe(true);
     expect(rows.some((text) => text.includes("\x1b[90m[1]"))).toBe(true);
   });
 
@@ -106,6 +106,15 @@ describe("App navigation and rendering", () => {
     });
     await app.openUrl("example.com/path");
     expect(seen[0]).toBe("https://example.com/path");
+  });
+
+  it("caps the reading width at 100 columns on very wide terminals", async () => {
+    const { app } = makeApp({ width: 200 });
+    await app.openUrl("https://ex.com/a");
+    expect(app.activeTab.doc.length).toBeGreaterThan(0);
+    for (const line of app.activeTab.doc) {
+      expect(line.text.length).toBeLessThanOrEqual(100);
+    }
   });
 
   it("collects history and bookmarks in the XDG state dir", async () => {
@@ -329,5 +338,67 @@ describe("App images", () => {
     await app.openUrl("https://ex.com/a");
     await app.loadVisibleImages();
     expect(fetchImage).not.toHaveBeenCalled();
+  });
+});
+
+describe("App mouse", () => {
+  function linkApp(extra?: { height?: number }) {
+    return makeApp({
+      ...(extra?.height === undefined ? {} : { height: extra.height }),
+      loadPageImpl: async (url) => ({
+        url,
+        article: article({
+          html: '<p><a href="https://ex.com/next">next</a> page</p>',
+          text: "next page",
+          links: [{ index: 1, text: "next", url: "https://ex.com/next" }],
+        }),
+        usedHeadless: false,
+      }),
+    }).app;
+  }
+
+  it("clicks a link to navigate inside tweb", async () => {
+    const app = linkApp();
+    await app.openUrl("https://ex.com/a");
+    const rows = app.render();
+    const rowIndex = rows.findIndex((row) => row.text.includes("\x1b]8;;https://ex.com/next"));
+    expect(rowIndex).toBeGreaterThanOrEqual(2);
+    app.handleKeys(`\x1b[<0;1;${rowIndex + 1}M`);
+    app.handleKeys(`\x1b[<0;1;${rowIndex + 1}m`);
+    await app.settle();
+    expect(app.activeTab.url).toBe("https://ex.com/next");
+  });
+
+  it("ignores clicks outside link spans and in non-normal modes", async () => {
+    const app = linkApp();
+    await app.openUrl("https://ex.com/a");
+    app.render();
+    app.handleKeys("\x1b[<0;1;3M");
+    await app.settle();
+    expect(app.activeTab.url).toBe("https://ex.com/a");
+    app.handleKeys("v");
+    app.handleKeys("\x1b[<0;1;3M");
+    await app.settle();
+    expect(app.activeTab.url).toBe("https://ex.com/a");
+  });
+
+  it("scrolls three lines per wheel event", async () => {
+    const { app } = makeApp({ height: 10 });
+    await app.openUrl("https://ex.com/a");
+    app.handleKeys("\x1b[<65;11;11M");
+    expect(app.activeTab.scroll).toBe(3);
+    app.handleKeys("\x1b[<64;11;11M");
+    expect(app.activeTab.scroll).toBe(0);
+  });
+
+  it("clicks the reference number too", async () => {
+    const app = linkApp();
+    await app.openUrl("https://ex.com/a");
+    const rows = app.render();
+    const rowIndex = rows.findIndex((row) => row.text.includes("\x1b]8;;https://ex.com/next"));
+    // visible text is "next[1] page": [1] sits at columns 4..7
+    app.handleKeys(`\x1b[<0;5;${rowIndex + 1}M`);
+    await app.settle();
+    expect(app.activeTab.url).toBe("https://ex.com/next");
   });
 });
