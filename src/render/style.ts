@@ -6,10 +6,16 @@ export interface SearchHighlight {
   readonly active: boolean;
 }
 
+export interface SelectionRange {
+  readonly start: number;
+  readonly end: number;
+}
+
 export interface StyleOptions {
   readonly style: DocStyle;
   readonly links: readonly PageLink[];
   readonly search?: SearchHighlight;
+  readonly selection?: SelectionRange;
 }
 
 export interface LinkHit {
@@ -218,6 +224,44 @@ function highlightText(text: string, search: SearchHighlight | undefined): strin
   return out;
 }
 
+/** Plain visible text of a line, as shown on screen (used for copy/selection). */
+export function visibleText(text: string, style: DocStyle, links: readonly PageLink[]): string {
+  const clean = stripControl(text);
+  if (clean.length === 0) {
+    return "";
+  }
+  const { prefix, body } = prepare(clean, style);
+  const linksByIndex = new Map(links.map((link) => [link.index, link]));
+  const tokens = tokenize(body, linksByIndex);
+  let out = prefix === null ? "" : prefix.text;
+  for (const part of tokens) {
+    out += part.text;
+  }
+  return out;
+}
+
+function renderTokenText(
+  text: string,
+  startColumn: number,
+  selection: SelectionRange | undefined,
+  search: SearchHighlight | undefined,
+): string {
+  if (selection === undefined) {
+    return highlightText(text, search);
+  }
+  const chars = Array.from(text);
+  const endColumn = startColumn + chars.length;
+  if (selection.end <= startColumn || selection.start >= endColumn) {
+    return highlightText(text, search);
+  }
+  const localStart = Math.max(0, selection.start - startColumn);
+  const localEnd = Math.min(chars.length, selection.end - startColumn);
+  const before = chars.slice(0, localStart).join("");
+  const inside = chars.slice(localStart, localEnd).join("");
+  const after = chars.slice(localEnd).join("");
+  return `${highlightText(before, search)}\x1b[7m${inside}\x1b[27m${highlightText(after, search)}`;
+}
+
 /**
  * Render one document line with ANSI styling, OSC 8 clickable links and
  * optional search highlighting. Also returns the visible column ranges of
@@ -254,7 +298,7 @@ export function renderLineWithHits(text: string, options: StyleOptions): StyledL
       reapplyBase = false;
     }
     out += part.open;
-    out += highlightText(part.text, options.search);
+    out += renderTokenText(part.text, column, options.selection, options.search);
     out += part.close;
     if (part.close.length > 0) {
       reapplyBase = true;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { renderLine, renderLineWithHits } from "../src/render/style.js";
+import { renderLine, renderLineWithHits, visibleText } from "../src/render/style.js";
 
 const links = [
   { index: 1, text: "next", url: "https://ex.com/next" },
@@ -137,5 +137,48 @@ describe("renderLineWithHits", () => {
   it("accounts for heading prefix removal when computing hits", () => {
     const out = renderLineWithHits("## Read [next][1]", { style: "heading", links });
     expect(out.hits[0]?.start).toBe(5);
+  });
+});
+
+describe("visibleText", () => {
+  it("returns plain visible text for copy and selection", () => {
+    expect(visibleText("# Title", "heading", [])).toBe("Title");
+    expect(visibleText("> Quoted words", "quote", [])).toBe("│ Quoted words");
+    expect(visibleText("- item one", "list", [])).toBe("• item one");
+    expect(visibleText("A **bold** and *italic* word", "text", [])).toBe("A bold and italic word");
+    expect(visibleText("see [next][1] now", "text", links)).toBe("see next[1] now");
+    expect(visibleText("[there](https://inline.ex/x)", "text", [])).toBe("there");
+    expect(visibleText("", "text", [])).toBe("");
+  });
+});
+
+describe("selection rendering", () => {
+  it("highlights the selected visible column range with inverse video", () => {
+    const out = renderLine("hello world", {
+      style: "text",
+      links: [],
+      selection: { start: 6, end: 11 },
+    });
+    expect(out).toBe("hello \x1b[7mworld\x1b[27m");
+  });
+
+  it("keeps OSC 8 links and reference numbers inside a selection", () => {
+    const out = renderLine("see [next][1]", {
+      style: "text",
+      links,
+      selection: { start: 4, end: 11 },
+    });
+    expect(out).toContain("\x1b]8;;https://ex.com/next\x1b\\");
+    expect(out).toContain("\x1b[7mnext\x1b[27m");
+    expect(out).toContain("\x1b[7m[1]\x1b[27m");
+  });
+
+  it("counts prefix columns for selection on quotes and bullets", () => {
+    const out = renderLine("- item one", {
+      style: "list",
+      links: [],
+      selection: { start: 2, end: 6 },
+    });
+    expect(out).toContain("\x1b[7mitem\x1b[27m");
   });
 });

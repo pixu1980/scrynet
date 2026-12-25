@@ -27,6 +27,7 @@ function makeApp(
     protocol?: ImageProtocol;
     width?: number;
     height?: number;
+    clipboard?: (text: string) => void;
   } = {},
 ) {
   const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "tweb-app-")) };
@@ -49,6 +50,7 @@ function makeApp(
     protocol: overrides.protocol ?? "none",
     now: () => 1000,
     writeExport,
+    ...(overrides.clipboard === undefined ? {} : { clipboard: overrides.clipboard }),
   });
   return { app, env, writeExport };
 }
@@ -319,6 +321,8 @@ describe("App images", () => {
     await app.loadVisibleImages();
     const row = app.render().find((row) => row.text.includes("[img 1: pic]"));
     expect(row?.image).toContain("\x1b_Ga=T");
+    // 1x1 square image: fitted to 8 rows x 16 cols instead of stretching to 80 cols
+    expect(row?.image).toContain("c=16,r=8;");
   });
 
   it("keeps the placeholder when image loading fails", async () => {
@@ -457,7 +461,82 @@ describe("App mouse", () => {
     const rowIndex = rows.findIndex((row) => row.text.includes("\x1b]8;;https://ex.com/next"));
     // visible text is "next[1] page": [1] sits at columns 4..7
     app.handleKeys(`\x1b[<0;5;${rowIndex + 1}M`);
+    app.handleKeys(`\x1b[<0;5;${rowIndex + 1}m`);
     await app.settle();
     expect(app.activeTab.url).toBe("https://ex.com/next");
+  });
+});
+
+describe("App text selection", () => {
+  function selectableApp() {
+    const clipboard = vi.fn();
+    const { app } = makeApp({
+      clipboard,
+      loadPageImpl: async (url) => ({
+        url,
+        article: {
+          title: "Test Page",
+          html: "<p>hello world</p><p>second line</p>",
+          text: "hello world second line",
+          links: [],
+          images: [],
+        },
+        usedHeadless: false,
+      }),
+    });
+    return { app, clipboard };
+  }
+
+  it("drag-selects rendered text and copies it on release", async () => {
+    const { app, clipboard } = selectableApp();
+    await app.openUrl("https://ex.com/a");
+    app.render();
+    // rows: 2 = "Test Page", 3 = "", 4 = "hello world", 5 = "", 6 = "second line"
+    app.handleKeys("\x1b[<0;1;3M"); // press at row 2 col 0
+    app.handleKeys("\x1b[<32;5;5M"); // drag to row 4 col 4 ("hello" end)
+    const during = app.render();
+    expect(during.some((row) => row.text.includes("\x1b[7mhello\x1b[27m"))).toBe(true);
+    app.handleKeys("\x1b[<0;5;5m"); // release
+    expect(clipboard).toHaveBeenCalledWith("Test Page\n\nhello");
+    expect(app.status).toContain("Copied");
+  });
+
+  it("keeps the selection highlighted while scrolling and clears it with Esc", async () => {
+    const { app } = selectableApp();
+    await app.openUrl("https://ex.com/a");
+    app.render();
+    app.handleKeys("\x1b[<0;1;3M");
+    app.handleKeys("\x1b[<32;5;5M");
+    app.handleKeys("\x1b[<0;5;5m");
+    app.handleKeys("j");
+    const scrolled = app.render();
+    expect(scrolled.some((row) => row.text.includes("\x1b[7mhello\x1b[27m"))).toBe(true);
+    app.handleKeys("\x1b");
+    const cleared = app.render();
+    expect(cleared.some((row) => row.text.includes("\x1b[7mhello\x1b[27m"))).toBe(false);
+  });
+
+  it("selects multiple lines across the full width", async () => {
+    const { app, clipboard } = selectableApp();
+    await app.openUrl("https://ex.com/a");
+    app.render();
+    app.handleKeys("\x1b[<0;3;5M"); // press row 4 col 2 ("llo world")
+    app.handleKeys("\x1b[<32;6;7M"); // drag to row 6 col 5 ("second")
+    app.handleKeys("\x1b[<0;6;7m");
+    expect(clipboard).toHaveBeenCalledWith("llo world\n\nsecond");
+  });
+
+  it("does not start a selection from the URL bar", async () => {
+    const { app, clipboard } = selectableApp();
+    await app.openUrl("https://ex.com/a");
+    app.render();
+    app.handleKeys("\x1b[<0;1;1M");
+    expect(app.mode).toBe("address");
+    app.handleKeys("\x1b");
+    app.render();
+    app.handleKeys("\x1b[<0;1;1M");
+    app.handleKeys("\x1b[<32;5;5M");
+    app.handleKeys("\x1b[<0;5;5m");
+    expect(clipboard).not.toHaveBeenCalled();
   });
 });

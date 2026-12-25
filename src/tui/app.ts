@@ -7,9 +7,15 @@ import { fetchImage } from "../fetch/image.js";
 import { type LoadedPage, loadPage } from "../fetch/pipeline.js";
 import { sanitizeUrl } from "../fetch/url.js";
 import { buildDocument, type DocLine, findMatches, IMAGE_ROWS } from "../render/document.js";
-import { type ImageProtocol, imageEscape, wrapTmuxPassthrough } from "../render/images.js";
+import {
+  fitImageToCells,
+  type ImageProtocol,
+  imageEscape,
+  measureImage,
+  wrapTmuxPassthrough,
+} from "../render/images.js";
 import { articleToMarkdown } from "../render/markdown.js";
-import { type LinkHit, renderLineWithHits } from "../render/style.js";
+import { type LinkHit, renderLineWithHits, visibleText } from "../render/style.js";
 import {
   appendHistory,
   type Bookmark,
@@ -44,6 +50,16 @@ export interface TabView {
   readonly images: readonly PageImage[];
 }
 
+interface Position {
+  readonly line: number;
+  readonly col: number;
+}
+
+interface Selection {
+  readonly anchor: Position;
+  readonly focus: Position;
+}
+
 interface Tab {
   url: string;
   title: string;
@@ -61,6 +77,7 @@ interface Tab {
 
 export interface AppOptions {
   readonly config: TwebConfig;
+  readonly clipboard?: (text: string) => void;
   readonly env?: NodeJS.ProcessEnv;
   readonly home?: string;
   readonly width?: number;
@@ -131,7 +148,11 @@ export class App {
   private readonly protocolValue: ImageProtocol;
   private readonly now: () => number;
   private readonly writeExport: (markdown: string, title: string) => string;
+  private readonly clipboard: (text: string) => void;
 
+  private selection: Selection | null = null;
+  private mouseDown: Position | null = null;
+  private dragging = false;
   private readonly tabList: Tab[] = [blankTab()];
   private activeTabIndex = 0;
   private modeValue: AppMode = "normal";
@@ -155,6 +176,7 @@ export class App {
     this.protocolValue = options.protocol ?? "none";
     this.now = options.now ?? Date.now;
     this.writeExport = options.writeExport ?? defaultWriteExport;
+    this.clipboard = options.clipboard ?? (() => {});
     this.bookmarks = loadBookmarks(this.env, this.home);
     this.historyEntries = loadHistory(this.env, this.home);
   }
@@ -270,6 +292,7 @@ export class App {
     }
     const markdown = articleToMarkdown(loaded.article);
     const doc = buildDocument(markdown, this.contentWidth(), loaded.article.images);
+    this.selection = null;
     tab.url = loaded.url;
     tab.title = loaded.article.title;
     tab.markdown = markdown;
@@ -364,6 +387,7 @@ export class App {
   }
 
   private newTab(): void {
+    this.selection = null;
     this.tabList.push(blankTab());
     this.activeTabIndex = this.tabList.length - 1;
     this.modeValue = "address";
@@ -373,6 +397,7 @@ export class App {
   }
 
   private closeTab(): void {
+    this.selection = null;
     if (this.tabList.length === 1) {
       this.tabList[0] = blankTab();
       this.activeTabIndex = 0;
@@ -386,6 +411,7 @@ export class App {
   }
 
   private switchTab(delta: number): void {
+    this.selection = null;
     const count = this.tabList.length;
     this.activeTabIndex = (this.activeTabIndex + delta + count) % count;
     this.modeValue = "normal";
@@ -577,7 +603,10 @@ export class App {
       }
       return;
     }
-    if (name === "down") {
+    if (name === "esc") {
+      this.selection = null;
+      this.message = "";
+    } else if (name === "down") {
       this.scrollBy(1);
     } else if (name === "up") {
       this.scrollBy(-1);
@@ -633,20 +662,80 @@ export class App {
     this.handleNormalKey(key);
   }
 
-  private handleMouse(event: MouseKey): void {
-    if (event.release) {
+  private screenToDoc(row: number, col: number): Position | null {
+    const tab = this.tab;
+    if (tab.doc.length === 0) {
+      return null;
+    }
+    const clampedRow = Math.max(2, Math.min(this.height - 2, row));
+    const lineIndex = Math.max(0, Math.min(tab.doc.length - 1, tab.scroll + (clampedRow - 2)));
+    const docLine = tab.doc[lineIndex];
+    if (docLine === undefined) {
+      return null;
+    }
+    const length = visibleText(docLine.text, docLine.style, tab.links).length;
+    return { line: lineIndex, col: Math.max(0, Math.min(length, col)) };
+  }
+
+  private selectionText(): string {
+    if (this.selection === null) {
+      return "";
+    }
+    const tab = this.tab;
+    const anchor = this.selection.anchor;
+    const focus = this.selection.focus;
+    const swap = anchor.line > focus.line || (anchor.line === focus.line && anchor.col > focus.col);
+    const start = swap ? focus : anchor;
+    const end = swap ? anchor : focus;
+    const lastLine = Math.min(end.line, tab.doc.length - 1);
+    const lines: string[] = [];
+    for (let line = start.line; line <= lastLine; line += 1) {
+      const docLine = tab.doc[line];
+      if (docLine === undefined) {
+        break;
+      }
+      const visible = visibleText(docLine.text, docLine.style, tab.links);
+      const from = line === start.line ? Math.min(start.col, visible.length) : 0;
+      const to = line === end.line ? Math.min(end.col + 1, visible.length) : visible.length;
+      lines.push(visible.slice(from, Math.max(from, to)));
+    }
+    return lines.join("\n");
+  }
+
+  private selectionRangeFor(docIndex: number): { start: number; end: number } | undefined {
+    if (this.selection === null) {
+      return undefined;
+    }
+    const anchor = this.selection.anchor;
+    const focus = this.selection.focus;
+    const swap = anchor.line > focus.line || (anchor.line === focus.line && anchor.col > focus.col);
+    const start = swap ? focus : anchor;
+    const end = swap ? anchor : focus;
+    if (docIndex < start.line || docIndex > end.line) {
+      return undefined;
+    }
+    if (start.line === end.line) {
+      return { start: start.col, end: end.col + 1 };
+    }
+    if (docIndex === start.line) {
+      return { start: start.col, end: Number.MAX_SAFE_INTEGER };
+    }
+    if (docIndex === end.line) {
+      return { start: 0, end: end.col + 1 };
+    }
+    return { start: 0, end: Number.MAX_SAFE_INTEGER };
+  }
+
+  private copySelection(): void {
+    const text = this.selectionText();
+    if (text.length === 0) {
       return;
     }
-    if ((event.button & 64) !== 0) {
-      const up = (event.button & 1) === 0;
-      this.scrollBy(up ? -3 : 3);
-      return;
-    }
-    if ((event.button & 3) !== 0) {
-      return;
-    }
-    const row = event.y - 1;
-    const column = event.x - 1;
+    this.clipboard(text);
+    this.message = `Copied ${text.length} chars`;
+  }
+
+  private handleMousePress(row: number, column: number): void {
     if (row === 0) {
       this.modeValue = "address";
       this.inputValue = this.tab.url;
@@ -655,6 +744,54 @@ export class App {
     if (this.modeValue !== "normal") {
       return;
     }
+    const position = this.screenToDoc(row, column);
+    if (position === null) {
+      return;
+    }
+    this.selection = null;
+    this.dragging = false;
+    this.mouseDown = position;
+  }
+
+  private handleMouseMotion(row: number, column: number): void {
+    if (this.mouseDown === null || this.modeValue !== "normal") {
+      return;
+    }
+    const position = this.screenToDoc(row, column);
+    if (position === null) {
+      return;
+    }
+    if (
+      !this.dragging &&
+      position.line === this.mouseDown.line &&
+      position.col === this.mouseDown.col
+    ) {
+      return;
+    }
+    this.dragging = true;
+    this.selection = { anchor: this.mouseDown, focus: position };
+  }
+
+  private handleMouseRelease(row: number, column: number): void {
+    const pending = this.mouseDown;
+    this.mouseDown = null;
+    if (pending === null) {
+      return;
+    }
+    if (this.modeValue !== "normal") {
+      this.dragging = false;
+      return;
+    }
+    if (this.dragging && this.selection !== null) {
+      const position = this.screenToDoc(row, column);
+      if (position !== null) {
+        this.selection = { anchor: this.selection.anchor, focus: position };
+      }
+      this.dragging = false;
+      this.copySelection();
+      return;
+    }
+    this.dragging = false;
     const hits = this.linkHits.get(row);
     if (hits === undefined) {
       return;
@@ -664,6 +801,30 @@ export class App {
       return;
     }
     this.enqueue(() => this.navigate(hit.url, { push: true }));
+  }
+
+  private handleMouse(event: MouseKey): void {
+    const row = event.y - 1;
+    const column = event.x - 1;
+    if ((event.button & 64) !== 0) {
+      if (!event.release) {
+        const up = (event.button & 1) === 0;
+        this.scrollBy(up ? -3 : 3);
+      }
+      return;
+    }
+    if ((event.button & 32) !== 0) {
+      this.handleMouseMotion(row, column);
+      return;
+    }
+    if ((event.button & 3) !== 0) {
+      return;
+    }
+    if (event.release) {
+      this.handleMouseRelease(row, column);
+      return;
+    }
+    this.handleMousePress(row, column);
   }
 
   /** Parse a raw stdin chunk and dispatch every key in order. */
@@ -695,7 +856,9 @@ export class App {
       }
       try {
         const bytes = await this.fetchImageImpl(url, this.config);
-        const sequence = imageEscape(this.protocolValue, bytes, this.contentWidth(), IMAGE_ROWS);
+        const size = measureImage(bytes);
+        const fit = fitImageToCells(size.width, size.height, this.contentWidth(), IMAGE_ROWS);
+        const sequence = imageEscape(this.protocolValue, bytes, fit.cols, fit.rows);
         const wrapped = tmux && sequence !== null ? wrapTmuxPassthrough(sequence) : sequence;
         this.imageEscapes.set(url, wrapped);
       } catch {
@@ -762,10 +925,12 @@ export class App {
       }
       const search =
         tab.search.length > 0 ? { query: tab.search, active: docIndex === activeLine } : undefined;
+      const selectionRange = this.selectionRangeFor(docIndex);
       const styled = renderLineWithHits(line.text, {
         style: line.style,
         links: tab.links,
         ...(search === undefined ? {} : { search }),
+        ...(selectionRange === undefined ? {} : { selection: selectionRange }),
       });
       if (styled.hits.length > 0) {
         this.linkHits.set(firstRow + i, styled.hits);

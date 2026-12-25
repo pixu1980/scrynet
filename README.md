@@ -35,7 +35,7 @@ Requires Node 22+ and an interactive terminal (TTY) for browsing.
 | `Ctrl-Tab` (`Tab`) `Ctrl-Shift-Tab` (`Shift-Tab`) | next / previous tab |
 | `t` `w` `]` `[` | new tab / close tab / next tab / prev tab |
 | `E` | export current page markdown to `<slug>.md` in cwd |
-| Mouse | click a link to follow it in tweb; wheel scrolls 3 lines; hold `Shift` to select text |
+| Mouse | click URL bar to edit; click a link to follow it in tweb; drag to select rendered text (release copies it to the clipboard via OSC 52; `Esc` clears selection); wheel scrolls 3 lines |
 | `1-9` | follow numbered link |
 | `?` | help, `q` or `Ctrl-C` quit |
 
@@ -59,11 +59,15 @@ Requires Node 22+ and an interactive terminal (TTY) for browsing.
    the mouse navigates inside tweb (SGR mouse tracking, released on exit); in
    terminals that activate OSC 8 hyperlinks the URL also opens in the system
    browser. Inline images (also inside paragraphs) reserve 8 rows and render
-   as kitty graphics, iTerm2 inline images or sixel. PNG/JPEG are supported:
-   for kitty, JPEG is decoded and re-encoded as PNG; for sixel, PNG (RGB,
-   RGBA, palette) and JPEG are decoded and downscaled; tmux passthrough is
-   added automatically when `$TMUX` is set. Unsupported terminals keep the
-   `[img N: alt] URL` placeholder. Images never paint over the status bar.
+   as kitty graphics, iTerm2 inline images or sixel. Their pixel dimensions
+   preserve the aspect ratio: columns/rows are fitted to a 8-row box assuming
+   a 2:1 cell aspect (a square image is 16 columns × 8 rows). PNG/JPEG are
+   supported: for kitty, JPEG is decoded and re-encoded as PNG; for sixel,
+   PNG (RGB, RGBA, palette) and JPEG are decoded and downscaled; tmux
+   passthrough is added automatically when `$TMUX` is set. Kitty images are
+   cleared at the start of every frame (`a=d,d=a`) so they scroll with the
+   text instead of sticking to old rows. Unsupported terminals keep the
+   `[img N: alt] URL` placeholder and images never paint over the status bar.
 5. **State** — XDG directories:
    - `~/.config/tweb/config.json` (or `$XDG_CONFIG_HOME/tweb/config.json`)
    - `~/.local/state/tweb/` — `history.json`, `bookmarks.json`, `session.json`, `cache/`

@@ -4,7 +4,9 @@ import { describe, expect, it } from "vitest";
 import {
   decodePng,
   encodeSixel,
+  fitImageToCells,
   imageEscape,
+  measureImage,
   placeholderFor,
   wrapTmuxPassthrough,
 } from "../src/render/images.js";
@@ -206,5 +208,32 @@ describe("image rendering", () => {
   it("returns null for invalid image bytes instead of throwing", () => {
     expect(imageEscape("sixel", new Uint8Array([1, 2, 3]), 2, 1)).toBeNull();
     expect(imageEscape("kitty", new Uint8Array([]), 2, 1)).toBeNull();
+  });
+});
+
+describe("image aspect fitting", () => {
+  it("fits a square image into 8 rows at the matching column count", () => {
+    expect(fitImageToCells(400, 400, 100, 8)).toEqual({ cols: 16, rows: 8 });
+  });
+
+  it("keeps a wide image at full rows and fewer columns", () => {
+    expect(fitImageToCells(1600, 400, 80, 8)).toEqual({ cols: 64, rows: 8 });
+  });
+
+  it("limits very wide images to max columns with one row minimum", () => {
+    expect(fitImageToCells(16000, 100, 80, 8)).toEqual({ cols: 80, rows: 1 });
+  });
+
+  it("fits a tall image into 8 rows and narrow columns", () => {
+    expect(fitImageToCells(100, 400, 80, 8)).toEqual({ cols: 4, rows: 8 });
+  });
+
+  it("measures PNG and JPEG dimensions", () => {
+    expect(measureImage(tinyPng())).toEqual({ width: 1, height: 1 });
+    expect(measureImage(tinyJpeg())).toEqual({ width: 4, height: 4 });
+  });
+
+  it("throws for unsupported formats", () => {
+    expect(() => measureImage(new Uint8Array([1, 2, 3]))).toThrow(/Unsupported image/);
   });
 });

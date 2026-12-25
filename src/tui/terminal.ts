@@ -1,3 +1,4 @@
+import { wrapTmuxPassthrough } from "../render/images.js";
 import type { App, ScreenRow } from "./app.js";
 
 const ESC = "\x1b[";
@@ -14,8 +15,8 @@ export function terminalSize(
 }
 
 /** Serialize screen rows into terminal escape sequences. */
-export function frameString(rows: readonly ScreenRow[], width: number): string {
-  let out = `${ESC}H`;
+export function frameString(rows: readonly ScreenRow[], width: number, clearImages = ""): string {
+  let out = `${ESC}H${clearImages}`;
   rows.forEach((row, index) => {
     out += `${ESC}${index + 1};1H${ESC}2K`;
     if (row.image !== null) {
@@ -44,9 +45,13 @@ export function runTerminal(app: App): Promise<void> {
   }
   let { cols, rows } = terminalSize(stdout.columns, stdout.rows);
   app.resize(cols, rows);
+  const tmux = (process.env.TMUX ?? "").length > 0;
+  const kittyClear = "\x1b_Ga=d,d=a,q=2\x1b\\";
+  const clearImages =
+    app.protocol === "kitty" ? (tmux ? wrapTmuxPassthrough(kittyClear) : kittyClear) : "";
   stdin.setRawMode(true);
   stdin.resume();
-  stdout.write(`\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h\x1b[2J`);
+  stdout.write(`\x1b[?1049h\x1b[?25l\x1b[?1002h\x1b[?1006h\x1b[2J`);
 
   return new Promise<void>((resolve) => {
     let done = false;
@@ -57,7 +62,7 @@ export function runTerminal(app: App): Promise<void> {
         return;
       }
       done = true;
-      stdout.write("\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l");
+      stdout.write("\x1b[?1006l\x1b[?1002l\x1b[?25h\x1b[?1049l");
       stdin.setRawMode(false);
       stdin.pause();
       stdin.off("data", onData);
@@ -69,7 +74,7 @@ export function runTerminal(app: App): Promise<void> {
       if (done) {
         return;
       }
-      stdout.write(frameString(app.render(), cols));
+      stdout.write(frameString(app.render(), cols, clearImages));
     };
 
     const paintWithImages = async () => {

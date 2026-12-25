@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadConfig, type TwebConfig } from "./config/config.js";
 import { type LoadedPage, loadPage } from "./fetch/pipeline.js";
-import { detectImageProtocol } from "./render/images.js";
+import { detectImageProtocol, wrapTmuxPassthrough } from "./render/images.js";
 import { articleToMarkdown } from "./render/markdown.js";
 import { loadSession } from "./state/state.js";
 import { App } from "./tui/app.js";
@@ -140,6 +140,10 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
     height: size.rows,
     loadPageImpl,
     protocol: detectImageProtocol(env, isTTY),
+    clipboard: (text: string) => {
+      const osc52 = `\x1b]52;c;${Buffer.from(text).toString("base64")}\x07`;
+      process.stdout.write((env.TMUX ?? "").length > 0 ? wrapTmuxPassthrough(osc52) : osc52);
+    },
   });
 
   if (args.url !== null) {

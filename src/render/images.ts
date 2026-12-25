@@ -200,6 +200,43 @@ export function decodeImage(bytes: Uint8Array): DecodedImage {
   throw new Error("Unsupported image format");
 }
 
+/** Cell height is roughly twice the cell width in common terminal fonts. */
+const CELL_ASPECT = 2;
+
+export interface ImageSize {
+  readonly width: number;
+  readonly height: number;
+}
+
+/** Read the pixel dimensions of a PNG or JPEG image. */
+export function measureImage(bytes: Uint8Array): ImageSize {
+  const decoded = decodeImage(bytes);
+  return { width: decoded.width, height: decoded.height };
+}
+
+/**
+ * Fit an image into a cell box (maxCols x maxRows) preserving its aspect
+ * ratio under the cell aspect assumption (height ≈ 2 × width).
+ */
+export function fitImageToCells(
+  width: number,
+  height: number,
+  maxCols: number,
+  maxRows: number,
+): { cols: number; rows: number } {
+  const safeCols = Math.max(1, Math.floor(maxCols));
+  const safeRows = Math.max(1, Math.floor(maxRows));
+  if (width <= 0 || height <= 0) {
+    return { cols: safeCols, rows: safeRows };
+  }
+  const colsAtMaxRows = (safeRows * CELL_ASPECT * width) / height;
+  if (colsAtMaxRows <= safeCols) {
+    return { cols: Math.max(1, Math.round(colsAtMaxRows)), rows: safeRows };
+  }
+  const rowsAtMaxCols = (safeCols * height) / (CELL_ASPECT * width);
+  return { cols: safeCols, rows: Math.max(1, Math.round(rowsAtMaxCols)) };
+}
+
 const CRC_TABLE = (() => {
   const table = new Uint32Array(256);
   for (let n = 0; n < 256; n += 1) {
