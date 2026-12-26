@@ -1388,8 +1388,13 @@ describe("App session restore and hover close", () => {
     const hovered = app.render()[2]?.text ?? "";
     expect(hovered).toContain("×");
     expect(strip(hovered)).toContain(" × ");
-    app.handleKeys("\x1b[<35;28;3M"); // hover the × at the end of the cell
-    expect(app.render()[2]?.text).toContain("\x1b[1;7m×");
+    app.handleKeys("\x1b[<35;37;3M"); // hover the active tab (cell 2 starts at col 29)
+    app.handleKeys("\x1b[<35;55;3M"); // hover its × padding (close zone)
+    const activeHover = app.render()[2]?.text ?? "";
+    expect(activeHover).toContain("\x1b[1;4m×\x1b[24;22m \x1b[27m");
+    expect(activeHover).not.toContain("×\x1b[0m");
+    app.handleKeys("\x1b[<35;28;3M"); // hover the × at the end of the first cell
+    expect(app.render()[2]?.text).toContain("\x1b[1;4m×");
     app.handleKeys("\x1b[<0;28;3M\x1b[<0;28;3m");
     expect(app.tabs).toHaveLength(1);
     expect(app.activeTab.url).toBe("https://ex.com/b");

@@ -1876,9 +1876,9 @@ export class App {
           : this.marqueeWindow()
         : truncate(raw, inner).padEnd(inner);
       const hovered = i === this.hoveredTabIndex;
-      const closeGlyph = hovered
-        ? ` ${this.hoveredClose ? "\x1b[1;7m×\x1b[0m" : "\x1b[1m×\x1b[22m"} `
-        : " ".repeat(TAB_PAD_RIGHT);
+      const glyphStyle = this.hoveredClose ? "\x1b[1;4m×\x1b[24;22m" : "\x1b[1m×\x1b[22m";
+      const restoreOuter = active ? "" : "\x1b[2m";
+      const closeGlyph = hovered ? ` ${glyphStyle}${restoreOuter} ` : " ".repeat(TAB_PAD_RIGHT);
       const padded = `${" ".repeat(TAB_PAD_LEFT)}${content}${closeGlyph}`;
       this.tabCells.push({ start: col, end: col + cellWidth, index: i });
       parts.push(active ? `\x1b[7m${padded}\x1b[27m` : `\x1b[2m${padded}\x1b[22m`);
