@@ -18,7 +18,10 @@ export type KeyName =
   | "ctrl-t"
   | "ctrl-w"
   | "ctrl-l"
-  | "ctrl-r";
+  | "ctrl-r"
+  | "ctrl-v"
+  | "cmd-c"
+  | "cmd-v";
 
 export interface MouseKey {
   readonly name: "mouse";
@@ -29,7 +32,11 @@ export interface MouseKey {
 }
 
 export type Key =
-  { readonly name: KeyName } | { readonly name: "char"; readonly char: string } | MouseKey;
+  | { readonly name: KeyName }
+  | { readonly name: "char"; readonly char: string }
+  | { readonly name: "paste"; readonly text: string }
+  | { readonly name: "clipboard"; readonly text: string }
+  | MouseKey;
 
 const CSI_KEYS: Record<string, KeyName> = {
   A: "up",
@@ -148,6 +155,163 @@ function csiKey(body: string, final: string): KeyName | null {
   return CSI_KEYS[final] ?? null;
 }
 
+interface CsiUKey {
+  readonly key: Key;
+  readonly length: number;
+}
+
+function readCsiU(rest: string): CsiUKey | null {
+  if (!rest.startsWith(`${ESC}[`)) {
+    return null;
+  }
+  let index = 2;
+  let codepoint = "";
+  while (index < rest.length) {
+    const char = rest[index] ?? "";
+    if (char >= "0" && char <= "9") {
+      codepoint += char;
+      index += 1;
+      continue;
+    }
+    break;
+  }
+  if (codepoint.length === 0) {
+    return null;
+  }
+  let modifiers = 1;
+  if ((rest[index] ?? "") === ";") {
+    index += 1;
+    let mods = "";
+    while (index < rest.length) {
+      const char = rest[index] ?? "";
+      if (char >= "0" && char <= "9") {
+        mods += char;
+        index += 1;
+        continue;
+      }
+      break;
+    }
+    modifiers = Number(mods.length > 0 ? mods : "1");
+  }
+  // Skip alternate-key / event-type sub-parameters (e.g. :2).
+  while ((rest[index] ?? "") === ":") {
+    index += 1;
+    while (index < rest.length) {
+      const char = rest[index] ?? "";
+      if (char >= "0" && char <= "9") {
+        index += 1;
+        continue;
+      }
+      break;
+    }
+  }
+  if ((rest[index] ?? "") !== "u") {
+    return null;
+  }
+  const length = index + 1;
+  const bits = Math.max(0, modifiers - 1);
+  const shift = (bits & 1) !== 0;
+  const alt = (bits & 2) !== 0;
+  const ctrl = (bits & 4) !== 0;
+  const superKey = (bits & 8) !== 0;
+  const code = Number(codepoint);
+  if (superKey) {
+    if (code === 99) {
+      return { key: { name: "cmd-c" }, length };
+    }
+    if (code === 118) {
+      return { key: { name: "cmd-v" }, length };
+    }
+    return { key: { name: "esc" }, length };
+  }
+  if (ctrl && alt) {
+    return { key: { name: "esc" }, length };
+  }
+  if (ctrl) {
+    if (code === 99) {
+      return { key: { name: "ctrl-c" }, length };
+    }
+    if (code === 118) {
+      return { key: { name: "ctrl-v" }, length };
+    }
+    const map: Record<number, KeyName> = {
+      116: "ctrl-t",
+      119: "ctrl-w",
+      108: "ctrl-l",
+      114: "ctrl-r",
+    };
+    const name = map[code];
+    return { key: name === undefined ? { name: "esc" } : { name }, length };
+  }
+  if (code === 13) {
+    return { key: { name: "enter" }, length };
+  }
+  if (code === 27) {
+    return { key: { name: "esc" }, length };
+  }
+  if (code === 127) {
+    return { key: { name: "backspace" }, length };
+  }
+  if (code === 9) {
+    return { key: { name: shift ? "shift-tab" : "tab" }, length };
+  }
+  if (code === 32) {
+    return { key: { name: "char", char: " " }, length };
+  }
+  if (code >= 32) {
+    const raw = String.fromCodePoint(code);
+    const char = shift ? raw.toUpperCase() : raw;
+    return { key: { name: "char", char }, length };
+  }
+  return { key: { name: "esc" }, length };
+}
+
+const PASTE_START = `${ESC}[200~`;
+const PASTE_END = `${ESC}[201~`;
+
+function readPaste(rest: string): { key: Key; length: number } | null {
+  if (!rest.startsWith(PASTE_START)) {
+    return null;
+  }
+  const end = rest.indexOf(PASTE_END, PASTE_START.length);
+  if (end < 0) {
+    return null;
+  }
+  return {
+    key: { name: "paste", text: rest.slice(PASTE_START.length, end) },
+    length: end + PASTE_END.length,
+  };
+}
+
+function readClipboardReply(rest: string): { key: Key; length: number } | null {
+  if (!rest.startsWith(`${ESC}]52;`)) {
+    return null;
+  }
+  let end = -1;
+  let terminator = 1;
+  for (let i = 4; i < rest.length; i += 1) {
+    const char = rest[i] ?? "";
+    if (char === "\x07") {
+      end = i;
+      terminator = 1;
+      break;
+    }
+    if (char === ESC && (rest[i + 1] ?? "") === "\\") {
+      end = i;
+      terminator = 2;
+      break;
+    }
+  }
+  if (end < 0) {
+    return null;
+  }
+  const payload = rest.slice(`${ESC}]52;`.length, end);
+  const separator = payload.indexOf(";");
+  const data = separator >= 0 ? payload.slice(separator + 1) : payload;
+  const text = data === "?" ? "" : Buffer.from(data, "base64").toString("utf8");
+  return { key: { name: "clipboard", text }, length: end + terminator };
+}
+
 /** Parse a raw stdin chunk into terminal key events. */
 export function parseKeys(chunk: string): Key[] {
   const keys: Key[] = [];
@@ -155,6 +319,24 @@ export function parseKeys(chunk: string): Key[] {
   while (index < chunk.length) {
     const rest = chunk.slice(index);
     if (rest.startsWith(ESC)) {
+      const paste = readPaste(rest);
+      if (paste !== null) {
+        keys.push(paste.key);
+        index += paste.length;
+        continue;
+      }
+      const clipboard = readClipboardReply(rest);
+      if (clipboard !== null) {
+        keys.push(clipboard.key);
+        index += clipboard.length;
+        continue;
+      }
+      const csiU = readCsiU(rest);
+      if (csiU !== null) {
+        keys.push(csiU.key);
+        index += csiU.length;
+        continue;
+      }
       if (rest.startsWith(`${ESC}[<`)) {
         const mouse = readSgrMouse(rest);
         if (mouse !== null) {

@@ -3,6 +3,24 @@ import type { App, ScreenRow } from "./app.js";
 
 const ESC = "\x1b[";
 
+/** True for terminals that understand the kitty keyboard protocol. */
+export function supportsKittyKeyboard(env: NodeJS.ProcessEnv): boolean {
+  const term = (env.TERM ?? "").toLowerCase();
+  const program = (env.TERM_PROGRAM ?? "").toLowerCase();
+  return (
+    (env.KITTY_WINDOW_ID ?? "").length > 0 ||
+    term.includes("kitty") ||
+    program === "ghostty" ||
+    program === "wezterm" ||
+    program.startsWith("foot")
+  );
+}
+
+/** Batch a frame inside a synchronized update so images do not flicker. */
+export function syncFrame(frame: string): string {
+  return `\x1b[?2026h${frame}\x1b[?2026l`;
+}
+
 /** Terminal size with sane fallbacks when the TTY reports zero or nothing. */
 export function terminalSize(
   columns: number | undefined,
@@ -51,7 +69,12 @@ export function runTerminal(app: App): Promise<void> {
     app.protocol === "kitty" ? (tmux ? wrapTmuxPassthrough(kittyClear) : kittyClear) : "";
   stdin.setRawMode(true);
   stdin.resume();
-  stdout.write(`\x1b[?1049h\x1b[?25l\x1b[?1002h\x1b[?1006h\x1b[2J`);
+  const kittyKeyboard = supportsKittyKeyboard(process.env);
+  stdout.write(
+    `\x1b[?1049h\x1b[?25l\x1b[?1002h\x1b[?1006h\x1b[?2004h${
+      kittyKeyboard ? "\x1b[>9u" : ""
+    }\x1b[2J`,
+  );
 
   return new Promise<void>((resolve) => {
     let done = false;
@@ -62,7 +85,9 @@ export function runTerminal(app: App): Promise<void> {
         return;
       }
       done = true;
-      stdout.write("\x1b[?1006l\x1b[?1002l\x1b[?25h\x1b[?1049l");
+      stdout.write(
+        `\x1b[?2004l${kittyKeyboard ? "\x1b[<u" : ""}\x1b[?1006l\x1b[?1002l\x1b[?25h\x1b[?1049l`,
+      );
       stdin.setRawMode(false);
       stdin.pause();
       stdin.off("data", onData);
@@ -74,7 +99,7 @@ export function runTerminal(app: App): Promise<void> {
       if (done) {
         return;
       }
-      stdout.write(frameString(app.render(), cols, clearImages));
+      stdout.write(syncFrame(frameString(app.render(), cols, clearImages)));
     };
 
     const paintWithImages = async () => {

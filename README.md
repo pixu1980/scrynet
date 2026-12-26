@@ -38,9 +38,10 @@ Requires Node 22+ and an interactive terminal (TTY) for browsing.
 | `Ctrl-Tab` (`Tab`) `Ctrl-Shift-Tab` (`Shift-Tab`) | next / previous tab |
 | `t` `w` `]` `[` | new tab / close tab / next tab / prev tab |
 | `E` | export current page markdown to `<slug>.md` in cwd |
-| Mouse | click URL bar to edit; click a link to follow it in tweb; click an image to open a centered zoom modal (click outside or `Esc` closes it); drag to select rendered text (release copies it to the clipboard via OSC 52; `Esc` clears selection); wheel scrolls 3 lines |
+| Mouse | click URL bar to edit; click a link to follow it in tweb; click an image (its left column) to open a centered zoom modal (click outside or `Esc` closes it); drag to select any rendered text — viewport, overlays, top bar, status bar, modal — (release copies it via OSC 52; `Esc` clears selection); wheel scrolls 3 lines |
 | `1-9` | follow numbered link |
-| `Ctrl-C` | copy current selection; quit when there is no selection |
+| `Ctrl-C` / `Cmd-C` | copy current selection (any mode); `Ctrl-C` quits when there is no selection |
+| `Ctrl-V` / `Cmd-V` | paste clipboard text into the URL or search field (replaces a select-all); terminal paste (bracketed paste) works too |
 | `?` | help, `q` quit |
 
 ## How it works
@@ -88,9 +89,16 @@ Requires Node 22+ and an interactive terminal (TTY) for browsing.
    cleared at the start of every frame (`a=d,d=a`) so they scroll with the
    text instead of sticking to old rows. Unsupported terminals keep the
    `[img N: alt] URL` placeholder and images never paint over the status bar.
-   Clicking an image opens a centered modal on the full screen: the image is
-   fitted to the terminal (same aspect math), borders show the alt text and
-   URL; click outside the picture or press `Esc` to close.
+   Images are laid out at the left of their following text: the image box
+   (fitted to at most a third of the content width, 8 rows) sits in the left
+   column while the next text wraps in the remaining width, returning to full
+   width once the image rows are consumed. Clicking the image column opens a
+   centered modal on the full screen: the image is fitted to the terminal
+   (same aspect math), borders show the alt text and URL; click outside the
+   picture or press `Esc` to close. Frames are wrapped in a synchronized
+   update (`CSI ?2026h/l`) so images do not flicker while scrolling, and the
+   kitty keyboard protocol is enabled on supporting terminals so `Cmd-C`/
+   `Cmd-V` arrive as keys, along with bracketed paste (`CSI ?2004h`).
 5. **State** — XDG directories:
    - `~/.config/tweb/config.json` (or `$XDG_CONFIG_HOME/tweb/config.json`)
    - `~/.local/state/tweb/` — `history.json`, `bookmarks.json`, `session.json`, `cache/`

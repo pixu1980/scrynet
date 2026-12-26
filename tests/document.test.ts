@@ -160,3 +160,38 @@ describe("search", () => {
     expect(highlight("no match", "zzz", false)).toBe("no match");
   });
 });
+
+describe("side image layout", () => {
+  it("places following text beside an image box and pads the remaining rows", () => {
+    const images = [{ index: 1, alt: "pic", url: "https://ex.com/i.png" }];
+    const boxes = new Map([["https://ex.com/i.png", { cols: 10, rows: 3 }]]);
+    const doc = buildDocument(
+      "![pic](https://ex.com/i.png)\n\nHello world text that is long enough\n\nNext paragraph",
+      40,
+      images,
+      { imageBoxes: boxes },
+    );
+    expect(doc[0]?.style).toBe("image");
+    expect(doc[0]?.sideImage).toEqual({ image: images[0], cols: 10, rows: 3 });
+    expect(doc[1]?.text.startsWith(`${" ".repeat(12)}Hello`)).toBe(true);
+    const joined = doc.map((line) => line.text).join("\n");
+    expect(joined).toContain("Next paragraph");
+    const imageRows = doc
+      .slice(0, 3)
+      .every((line) => line.text.length === 0 || line.text.startsWith(" ".repeat(12)));
+    expect(imageRows).toBe(true);
+  });
+
+  it("wraps side text at the narrower width and continues full width afterwards", () => {
+    const images = [{ index: 1, alt: "pic", url: "https://ex.com/i.png" }];
+    const boxes = new Map([["https://ex.com/i.png", { cols: 6, rows: 2 }]]);
+    const doc = buildDocument(`![pic](https://ex.com/i.png)\n\n${"word ".repeat(12)}`, 30, images, {
+      imageBoxes: boxes,
+    });
+    const sideText = doc[1]?.text ?? "";
+    expect(sideText.startsWith(" ".repeat(8))).toBe(true);
+    expect(sideText.length).toBeLessThanOrEqual(30);
+    const after = doc.slice(2).filter((line) => line.text.length > 0);
+    expect(after.some((line) => !line.text.startsWith(" ".repeat(8)))).toBe(true);
+  });
+});

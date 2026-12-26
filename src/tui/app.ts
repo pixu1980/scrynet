@@ -6,7 +6,13 @@ import type { PageImage, PageLink } from "../extract/readability.js";
 import { fetchImage } from "../fetch/image.js";
 import { type LoadedPage, loadPage } from "../fetch/pipeline.js";
 import { sanitizeUrl } from "../fetch/url.js";
-import { buildDocument, type DocLine, findMatches, IMAGE_ROWS } from "../render/document.js";
+import {
+  buildDocument,
+  type DocLine,
+  findMatches,
+  IMAGE_ROWS,
+  type ImageBox,
+} from "../render/document.js";
 import {
   fitImageToCells,
   type ImageProtocol,
@@ -46,6 +52,12 @@ interface ModalState {
   readonly failed: boolean;
 }
 
+interface ImageHit {
+  readonly image: PageImage;
+  readonly colStart: number;
+  readonly colEnd: number;
+}
+
 interface ModalRect {
   readonly row: number;
   readonly col: number;
@@ -71,9 +83,32 @@ interface Position {
   readonly col: number;
 }
 
-interface Selection {
+interface ScreenPoint {
+  readonly row: number;
+  readonly col: number;
+}
+
+interface DocSelection {
+  readonly kind: "doc";
   readonly anchor: Position;
   readonly focus: Position;
+}
+
+interface ScreenSelection {
+  readonly kind: "screen";
+  readonly anchor: ScreenPoint;
+  readonly focus: ScreenPoint;
+  readonly lines: readonly string[];
+}
+
+type Selection = DocSelection | ScreenSelection;
+
+interface PressState {
+  readonly row: number;
+  readonly col: number;
+  readonly mode: AppMode;
+  readonly docPos: Position | null;
+  readonly plainRows: readonly string[];
 }
 
 interface Tab {
@@ -94,6 +129,7 @@ interface Tab {
 export interface AppOptions {
   readonly config: TwebConfig;
   readonly clipboard?: (text: string) => void;
+  readonly clipboardReader?: () => void;
   readonly env?: NodeJS.ProcessEnv;
   readonly home?: string;
   readonly width?: number;
@@ -151,6 +187,147 @@ function lineIndent(indent: string, text: string): string {
 
 function truncate(text: string, width: number): string {
   return text.length > width ? text.slice(0, width) : text;
+}
+
+function stripAnsiText(text: string): string {
+  let out = "";
+  let index = 0;
+  while (index < text.length) {
+    const char = text[index] ?? "";
+    if (char === "\x1b") {
+      const next = text[index + 1] ?? "";
+      if (next === "[") {
+        index += 2;
+        while (index < text.length) {
+          const code = text.charCodeAt(index);
+          index += 1;
+          if (code >= 0x40 && code <= 0x7e) {
+            break;
+          }
+        }
+        continue;
+      }
+      if (next === "]") {
+        index += 2;
+        while (index < text.length) {
+          const code = text.charCodeAt(index);
+          if (code === 0x07) {
+            index += 1;
+            break;
+          }
+          if (code === 0x1b && (text[index + 1] ?? "") === "\\") {
+            index += 2;
+            break;
+          }
+          index += 1;
+        }
+        continue;
+      }
+      index += 2;
+      continue;
+    }
+    out += char;
+    index += 1;
+  }
+  return out;
+}
+
+/** Wrap a visible column range of an ANSI string in inverse video. */
+function applyInverseRange(text: string, startCol: number, endColExclusive: number): string {
+  if (endColExclusive <= startCol) {
+    return text;
+  }
+  let out = "";
+  let visible = 0;
+  let open = false;
+  let index = 0;
+  while (index < text.length) {
+    const char = text[index] ?? "";
+    if (char === "\x1b") {
+      const next = text[index + 1] ?? "";
+      if (next === "[") {
+        let end = index + 2;
+        while (end < text.length) {
+          const code = text.charCodeAt(end);
+          end += 1;
+          if (code >= 0x40 && code <= 0x7e) {
+            break;
+          }
+        }
+        out += text.slice(index, end);
+        index = end;
+        continue;
+      }
+      if (next === "]") {
+        let end = index + 2;
+        while (end < text.length) {
+          const code = text.charCodeAt(end);
+          if (code === 0x07) {
+            end += 1;
+            break;
+          }
+          if (code === 0x1b && (text[end + 1] ?? "") === "\\") {
+            end += 2;
+            break;
+          }
+          end += 1;
+        }
+        out += text.slice(index, end);
+        index = end;
+        continue;
+      }
+      out += text.slice(index, index + 2);
+      index += 2;
+      continue;
+    }
+    if (!open && visible === startCol) {
+      out += "\x1b[7m";
+      open = true;
+    }
+    if (open && visible === endColExclusive) {
+      out += "\x1b[27m";
+      open = false;
+    }
+    out += char;
+    visible += 1;
+    index += 1;
+  }
+  if (open) {
+    out += "\x1b[27m";
+  }
+  return out;
+}
+
+function trailingIncompleteEscape(text: string): string {
+  const idx = text.lastIndexOf("\x1b");
+  if (idx < 0) {
+    return "";
+  }
+  const tail = text.slice(idx);
+  if (tail.length <= 1) {
+    return "";
+  }
+  if (tail.startsWith("\x1b[200~")) {
+    return tail.includes("\x1b[201~") ? "" : tail;
+  }
+  if (tail.startsWith("\x1b[")) {
+    for (let i = 2; i < tail.length; i += 1) {
+      const code = tail.charCodeAt(i);
+      if (code >= 0x40 && code <= 0x7e) {
+        return "";
+      }
+    }
+    return tail;
+  }
+  if (tail.startsWith("\x1b]")) {
+    const bel = tail.includes("\x07");
+    const st = tail.includes("\x1b\\");
+    return bel || st ? "" : tail;
+  }
+  if (tail.startsWith("\x1bO")) {
+    return tail.length >= 3 ? "" : tail;
+  }
+  return "";
 }
 
 function ansiTruncate(text: string, width: number): string {
@@ -230,10 +407,14 @@ export class App {
   private readonly now: () => number;
   private readonly writeExport: (markdown: string, title: string) => string;
   private readonly clipboard: (text: string) => void;
+  private readonly clipboardReader: () => void;
 
   private selection: Selection | null = null;
-  private mouseDown: Position | null = null;
+  private press: PressState | null = null;
   private dragging = false;
+  private keyBuffer = "";
+  private clipboardPending = false;
+  private lastPlainRows: readonly string[] = [];
   private readonly tabList: Tab[] = [blankTab()];
   private activeTabIndex = 0;
   private modeValue: AppMode = "normal";
@@ -246,7 +427,8 @@ export class App {
   private readonly imageEscapes = new Map<string, string | null>();
   private readonly imageBytes = new Map<string, Uint8Array>();
   private readonly linkHits = new Map<number, readonly LinkHit[]>();
-  private readonly imageHits = new Map<number, PageImage>();
+  private readonly imageHits = new Map<number, ImageHit>();
+  private readonly imageBoxes = new Map<string, ImageBox>();
   private modal: ModalState | null = null;
   private addressSelectAll = false;
   private lastUrlClick: { readonly time: number; readonly column: number } | null = null;
@@ -263,6 +445,7 @@ export class App {
     this.now = options.now ?? Date.now;
     this.writeExport = options.writeExport ?? defaultWriteExport;
     this.clipboard = options.clipboard ?? (() => {});
+    this.clipboardReader = options.clipboardReader ?? (() => {});
     this.bookmarks = loadBookmarks(this.env, this.home);
     this.historyEntries = loadHistory(this.env, this.home);
   }
@@ -295,6 +478,7 @@ export class App {
       if (tab.markdown.length > 0) {
         tab.doc = buildDocument(tab.markdown, this.contentWidth(), tab.images, {
           imageRows: this.imageRows(),
+          imageBoxes: this.imageBoxes,
         });
       }
     }
@@ -324,6 +508,10 @@ export class App {
 
   private imageRows(): number {
     return this.protocolValue === "none" ? 0 : IMAGE_ROWS;
+  }
+
+  private sideImageMaxCols(): number {
+    return Math.max(8, Math.min(28, Math.floor(this.contentWidth() / 3)));
   }
 
   /** Reading width: cap long lines so text stays comfortable to read. */
@@ -385,6 +573,7 @@ export class App {
     const markdown = articleToMarkdown(loaded.article);
     const doc = buildDocument(markdown, this.contentWidth(), loaded.article.images, {
       imageRows: this.imageRows(),
+      imageBoxes: this.imageBoxes,
     });
     this.selection = null;
     tab.url = loaded.url;
@@ -751,7 +940,36 @@ export class App {
       this.handleMouse(key);
       return;
     }
+    if (key.name === "cmd-c") {
+      if (this.selectionText().length > 0) {
+        this.copySelection();
+      }
+      return;
+    }
+    if (key.name === "ctrl-v" || key.name === "cmd-v") {
+      this.requestClipboard();
+      return;
+    }
+    if (key.name === "paste") {
+      this.applyPaste(key.text);
+      return;
+    }
+    if (key.name === "clipboard") {
+      if (this.clipboardPending) {
+        this.clipboardPending = false;
+        this.applyPaste(key.text);
+      }
+      return;
+    }
     if (this.modeValue === "image") {
+      if (key.name === "ctrl-c") {
+        if (this.selectionText().length > 0) {
+          this.copySelection();
+        } else {
+          this.closeImageModal();
+        }
+        return;
+      }
       if (key.name === "esc" || (key.name === "char" && key.char === "q")) {
         this.closeImageModal();
       }
@@ -817,6 +1035,20 @@ export class App {
     if (this.selection === null) {
       return "";
     }
+    if (this.selection.kind === "screen") {
+      const { anchor, focus, lines } = this.selection;
+      const swap = anchor.row > focus.row || (anchor.row === focus.row && anchor.col > focus.col);
+      const start = swap ? focus : anchor;
+      const end = swap ? anchor : focus;
+      const out: string[] = [];
+      for (let row = start.row; row <= end.row; row += 1) {
+        const line = lines[row] ?? "";
+        const from = row === start.row ? Math.min(start.col, line.length) : 0;
+        const to = row === end.row ? Math.min(end.col + 1, line.length) : line.length;
+        out.push(line.slice(from, Math.max(from, to)));
+      }
+      return out.join("\n");
+    }
     const tab = this.tab;
     const anchor = this.selection.anchor;
     const focus = this.selection.focus;
@@ -839,7 +1071,7 @@ export class App {
   }
 
   private selectionRangeFor(docIndex: number): { start: number; end: number } | undefined {
-    if (this.selection === null) {
+    if (this.selection === null || this.selection.kind !== "doc") {
       return undefined;
     }
     const anchor = this.selection.anchor;
@@ -871,6 +1103,27 @@ export class App {
     this.message = `Copied ${text.length} chars`;
   }
 
+  private requestClipboard(): void {
+    this.clipboardPending = true;
+    this.clipboardReader();
+  }
+
+  private applyPaste(raw: string): void {
+    const single = raw.replace(/\r\n?/g, " ").replace(/\n/g, " ").replace(/\t/g, " ");
+    if (this.modeValue === "address") {
+      if (this.addressSelectAll) {
+        this.inputValue = single;
+        this.addressSelectAll = false;
+      } else {
+        this.inputValue += single;
+      }
+      return;
+    }
+    if (this.modeValue === "search") {
+      this.inputValue += single;
+    }
+  }
+
   private handleUrlBarClick(column: number): void {
     const now = this.now();
     const last = this.lastUrlClick;
@@ -890,7 +1143,61 @@ export class App {
     this.lastUrlClick = { time: now, column };
   }
 
+  private clampScreenPoint(row: number, col: number, lines: readonly string[]): ScreenPoint {
+    const maxRow = Math.max(0, this.height - 1);
+    const clampedRow = Math.max(0, Math.min(maxRow, row));
+    const line = lines[clampedRow] ?? "";
+    return { row: clampedRow, col: Math.max(0, Math.min(line.length, col)) };
+  }
+
   private handleMousePress(row: number, column: number): void {
+    this.selection = null;
+    this.dragging = false;
+    const mode = this.modeValue;
+    let docPos: Position | null = null;
+    if (mode === "normal" && row >= 2 && row <= this.height - 2) {
+      docPos = this.screenToDoc(row, column);
+    }
+    this.press = {
+      row,
+      col: column,
+      mode,
+      docPos,
+      plainRows: this.lastPlainRows,
+    };
+  }
+
+  private handleMouseMotion(row: number, column: number): void {
+    const press = this.press;
+    if (press === null) {
+      return;
+    }
+    if (!this.dragging && press.row === row && press.col === column) {
+      return;
+    }
+    this.dragging = true;
+    if (press.docPos !== null && this.modeValue === "normal") {
+      const focus = this.screenToDoc(row, column);
+      if (focus !== null) {
+        this.selection = { kind: "doc", anchor: press.docPos, focus };
+      }
+      return;
+    }
+    const anchor = this.clampScreenPoint(press.row, press.col, press.plainRows);
+    const focus = this.clampScreenPoint(row, column, press.plainRows);
+    this.selection = { kind: "screen", anchor, focus, lines: press.plainRows };
+  }
+
+  private clickAction(mode: AppMode, row: number, column: number): void {
+    if (mode === "image") {
+      if (this.modeValue === "image") {
+        this.handleModalClick(row, column);
+      }
+      return;
+    }
+    if (mode !== "normal" && mode !== "address") {
+      return;
+    }
     if (row === 0) {
       if (column >= NAV_BACK_START && column < NAV_BACK_START + NAV_BUTTON_WIDTH) {
         this.enqueue(() => this.goHistory(-1));
@@ -912,60 +1219,15 @@ export class App {
       }
       return;
     }
-    if (this.modeValue !== "normal") {
+    if (mode !== "normal" || this.modeValue !== "normal") {
       return;
     }
-    const position = this.screenToDoc(row, column);
-    if (position === null) {
+    if (row < 2 || row > this.height - 2) {
       return;
     }
-    this.selection = null;
-    this.dragging = false;
-    this.mouseDown = position;
-  }
-
-  private handleMouseMotion(row: number, column: number): void {
-    if (this.mouseDown === null || this.modeValue !== "normal") {
-      return;
-    }
-    const position = this.screenToDoc(row, column);
-    if (position === null) {
-      return;
-    }
-    if (
-      !this.dragging &&
-      position.line === this.mouseDown.line &&
-      position.col === this.mouseDown.col
-    ) {
-      return;
-    }
-    this.dragging = true;
-    this.selection = { anchor: this.mouseDown, focus: position };
-  }
-
-  private handleMouseRelease(row: number, column: number): void {
-    const pending = this.mouseDown;
-    this.mouseDown = null;
-    if (pending === null) {
-      return;
-    }
-    if (this.modeValue !== "normal") {
-      this.dragging = false;
-      return;
-    }
-    if (this.dragging && this.selection !== null) {
-      const position = this.screenToDoc(row, column);
-      if (position !== null) {
-        this.selection = { anchor: this.selection.anchor, focus: position };
-      }
-      this.dragging = false;
-      this.copySelection();
-      return;
-    }
-    this.dragging = false;
-    const image = this.imageHits.get(row);
-    if (image !== undefined) {
-      this.openImageModal(image);
+    const imageHit = this.imageHits.get(row);
+    if (imageHit !== undefined && column >= imageHit.colStart && column < imageHit.colEnd) {
+      this.openImageModal(imageHit.image);
       return;
     }
     const hits = this.linkHits.get(row);
@@ -977,6 +1239,30 @@ export class App {
       return;
     }
     this.enqueue(() => this.navigate(hit.url, { push: true }));
+  }
+
+  private handleMouseRelease(row: number, column: number): void {
+    const press = this.press;
+    this.press = null;
+    const wasDragging = this.dragging;
+    this.dragging = false;
+    if (press === null) {
+      return;
+    }
+    if (wasDragging && this.selection !== null) {
+      if (this.selection.kind === "doc" && press.docPos !== null && this.modeValue === "normal") {
+        const focus = this.screenToDoc(row, column);
+        if (focus !== null) {
+          this.selection = { kind: "doc", anchor: press.docPos, focus };
+        }
+      } else if (this.selection.kind === "screen") {
+        const focus = this.clampScreenPoint(row, column, this.selection.lines);
+        this.selection = { ...this.selection, focus };
+      }
+      this.copySelection();
+      return;
+    }
+    this.clickAction(press.mode, press.row, press.col);
   }
 
   private handleModalClick(row: number, column: number): void {
@@ -1057,19 +1343,8 @@ export class App {
   private handleMouse(event: MouseKey): void {
     const row = event.y - 1;
     const column = event.x - 1;
-    if (this.modeValue === "image") {
-      const isLeftPress =
-        (event.button & 64) === 0 &&
-        (event.button & 32) === 0 &&
-        (event.button & 3) === 0 &&
-        !event.release;
-      if (isLeftPress) {
-        this.handleModalClick(row, column);
-      }
-      return;
-    }
     if ((event.button & 64) !== 0) {
-      if (!event.release) {
+      if (!event.release && this.modeValue !== "image") {
         const up = (event.button & 1) === 0;
         this.scrollBy(up ? -3 : 3);
       }
@@ -1091,7 +1366,11 @@ export class App {
 
   /** Parse a raw stdin chunk and dispatch every key in order. */
   handleKeys(chunk: string): void {
-    for (const key of parseKeys(chunk)) {
+    const combined = this.keyBuffer + chunk;
+    const tail = trailingIncompleteEscape(combined);
+    this.keyBuffer = tail;
+    const complete = tail.length > 0 ? combined.slice(0, combined.length - tail.length) : combined;
+    for (const key of parseKeys(complete)) {
       this.handleKey(key);
       if (this.quitFlag) {
         return;
@@ -1108,6 +1387,7 @@ export class App {
     const viewport = this.viewportRows();
     const visible = tab.doc.slice(tab.scroll, tab.scroll + viewport);
     const tmux = (this.env.TMUX ?? "").length > 0;
+    let boxesAdded = false;
     for (const line of visible) {
       if (line.image === null) {
         continue;
@@ -1120,13 +1400,22 @@ export class App {
         const bytes = await this.fetchImageImpl(url, this.config);
         this.imageBytes.set(url, bytes);
         const size = measureImage(bytes);
-        const fit = fitImageToCells(size.width, size.height, this.contentWidth(), IMAGE_ROWS);
+        const fit = fitImageToCells(size.width, size.height, this.sideImageMaxCols(), IMAGE_ROWS);
+        this.imageBoxes.set(url, fit);
+        boxesAdded = true;
         const sequence = imageEscape(this.protocolValue, bytes, fit.cols, fit.rows);
         const wrapped = tmux && sequence !== null ? wrapTmuxPassthrough(sequence) : sequence;
         this.imageEscapes.set(url, wrapped);
       } catch {
         this.imageEscapes.set(url, null);
       }
+    }
+    if (boxesAdded && this.tab.markdown.length > 0) {
+      this.tab.doc = buildDocument(this.tab.markdown, this.contentWidth(), this.tab.images, {
+        imageRows: this.imageRows(),
+        imageBoxes: this.imageBoxes,
+      });
+      this.clampScroll();
     }
     if (
       this.modeValue === "image" &&
@@ -1234,9 +1523,24 @@ export class App {
         rows.push({ text: "", image: null });
         continue;
       }
-      const imageAt = this.imageForDocIndex(tab.doc, docIndex);
-      if (imageAt !== null) {
-        this.imageHits.set(firstRow + i, imageAt);
+      if (line.sideImage !== undefined) {
+        const sideImage = line.sideImage;
+        for (let r = 0; r < sideImage.rows; r += 1) {
+          const screenRow = firstRow + i + r;
+          if (screenRow <= this.height - 2) {
+            this.imageHits.set(screenRow, {
+              image: sideImage.image,
+              colStart: MARGIN,
+              colEnd: MARGIN + sideImage.cols,
+            });
+          }
+        }
+      } else if (line.image !== null) {
+        this.imageHits.set(firstRow + i, {
+          image: line.image,
+          colStart: 0,
+          colEnd: this.width,
+        });
       }
       if (line.style === "rule") {
         rows.push({
@@ -1265,8 +1569,9 @@ export class App {
         );
       }
       const screenRow = firstRow + i;
+      const spanRows = line.sideImage?.rows ?? IMAGE_ROWS;
       const fitsAboveStatus =
-        line.image !== null && screenRow + IMAGE_ROWS <= Math.max(4, this.height) - 1;
+        line.image !== null && screenRow + spanRows <= Math.max(4, this.height) - 1;
       const image =
         line.image === null || !fitsAboveStatus
           ? null
@@ -1278,22 +1583,6 @@ export class App {
       });
     }
     return rows;
-  }
-
-  private imageForDocIndex(doc: readonly DocLine[], index: number): PageImage | null {
-    for (let k = 0; k < IMAGE_ROWS; k += 1) {
-      const line = doc[index - k];
-      if (line === undefined) {
-        return null;
-      }
-      if (line.image !== null) {
-        return line.image;
-      }
-      if (k > 0 && line.text.length > 0) {
-        return null;
-      }
-    }
-    return null;
   }
 
   private renderImageModal(): ScreenRow[] {
@@ -1322,7 +1611,8 @@ export class App {
         image: null,
       };
     }
-    return rows;
+    this.lastPlainRows = rows.map((row) => stripAnsiText(row.text));
+    return this.applyScreenSelection(rows);
   }
 
   /** Rows of the current screen: address bar, separator, viewport, status bar. */
@@ -1343,6 +1633,26 @@ export class App {
       rows.push({ text: "", image: null });
     }
     rows.push({ text: this.statusLine(), image: null });
-    return rows.slice(0, height);
+    const finalRows = rows.slice(0, height);
+    this.lastPlainRows = finalRows.map((row) => stripAnsiText(row.text));
+    return this.applyScreenSelection(finalRows);
+  }
+
+  private applyScreenSelection(rows: readonly ScreenRow[]): ScreenRow[] {
+    if (this.selection === null || this.selection.kind !== "screen") {
+      return [...rows];
+    }
+    const { anchor, focus } = this.selection;
+    const swap = anchor.row > focus.row || (anchor.row === focus.row && anchor.col > focus.col);
+    const start = swap ? focus : anchor;
+    const end = swap ? anchor : focus;
+    return rows.map((row, index) => {
+      if (index < start.row || index > end.row) {
+        return row;
+      }
+      const from = index === start.row ? start.col : 0;
+      const to = index === end.row ? end.col + 1 : Number.MAX_SAFE_INTEGER;
+      return { ...row, text: applyInverseRange(row.text, from, to) };
+    });
   }
 }

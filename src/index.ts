@@ -144,6 +144,10 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
       const osc52 = `\x1b]52;c;${Buffer.from(text).toString("base64")}\x07`;
       process.stdout.write((env.TMUX ?? "").length > 0 ? wrapTmuxPassthrough(osc52) : osc52);
     },
+    clipboardReader: () => {
+      const query = "\x1b]52;c;?\x07";
+      process.stdout.write((env.TMUX ?? "").length > 0 ? wrapTmuxPassthrough(query) : query);
+    },
   });
 
   if (args.url !== null) {

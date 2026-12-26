@@ -3,10 +3,22 @@ import { placeholderFor } from "./images.js";
 
 export type DocStyle = "heading" | "text" | "code" | "quote" | "list" | "image" | "rule" | "links";
 
+export interface SideImage {
+  readonly image: PageImage;
+  readonly cols: number;
+  readonly rows: number;
+}
+
 export interface DocLine {
   readonly text: string;
   readonly style: DocStyle;
   readonly image: PageImage | null;
+  readonly sideImage?: SideImage;
+}
+
+export interface ImageBox {
+  readonly cols: number;
+  readonly rows: number;
 }
 
 /** Number of terminal rows reserved by an image block. */
@@ -37,44 +49,6 @@ function pushImage(out: DocLine[], image: PageImage, rows: number): void {
   out.push({ text: placeholderFor(image), style: "image", image });
   for (let i = 1; i < rows; i += 1) {
     out.push({ text: "", style: "text", image: null });
-  }
-}
-
-function pushWrapped(out: DocLine[], text: string, style: DocStyle, width: number): void {
-  for (const piece of wrapText(text, width)) {
-    out.push({ text: piece, style, image: null });
-  }
-}
-
-function pushTextOrInlineImages(
-  out: DocLine[],
-  line: string,
-  style: DocStyle,
-  width: number,
-  byUrl: ReadonlyMap<string, PageImage>,
-  rows: number,
-): void {
-  let lastIndex = 0;
-  let found = false;
-  for (const match of line.matchAll(INLINE_IMAGE)) {
-    found = true;
-    const start = match.index;
-    const before = line.slice(lastIndex, start).trim();
-    if (before.length > 0) {
-      pushWrapped(out, before, style, width);
-    }
-    const alt = match[1] ?? "";
-    const url = match[2] ?? "";
-    pushImage(out, byUrl.get(url) ?? { index: 0, alt, url }, rows);
-    lastIndex = start + match[0].length;
-  }
-  if (!found) {
-    pushWrapped(out, line, style, width);
-    return;
-  }
-  const after = line.slice(lastIndex).trim();
-  if (after.length > 0) {
-    pushWrapped(out, after, style, width);
   }
 }
 
@@ -156,6 +130,7 @@ function styleOf(line: string, inLinks: boolean): DocStyle {
 /** Turn clean markdown into wrapped, styled document lines for the viewport. */
 export interface BuildDocumentOptions {
   readonly imageRows?: number;
+  readonly imageBoxes?: ReadonlyMap<string, ImageBox>;
 }
 
 export function buildDocument(
@@ -165,9 +140,78 @@ export function buildDocument(
   options: BuildDocumentOptions = {},
 ): DocLine[] {
   const byUrl = new Map(images.map((image) => [image.url, image]));
-  const rows = Math.max(0, options.imageRows ?? IMAGE_ROWS);
+  const rowsOpt = Math.max(0, options.imageRows ?? IMAGE_ROWS);
+  const boxes = options.imageBoxes;
   const lines: DocLine[] = [];
   let inCode = false;
+  const sideState: { current: { cols: number; remaining: number } | null } = { current: null };
+
+  const emitPlain = (text: string, style: DocStyle): void => {
+    for (const piece of wrapText(text, width)) {
+      lines.push({ text: piece, style, image: null });
+    }
+  };
+
+  const emitText = (text: string, style: DocStyle): void => {
+    const current = sideState.current;
+    if (current === null) {
+      emitPlain(text, style);
+      return;
+    }
+    const narrow = Math.max(10, width - current.cols - 2);
+    const prefix = " ".repeat(current.cols + 2);
+    const pieces = wrapText(text, narrow);
+    const take = Math.min(current.remaining, pieces.length);
+    for (let i = 0; i < take; i += 1) {
+      lines.push({ text: `${prefix}${pieces[i] ?? ""}`, style, image: null });
+      current.remaining -= 1;
+    }
+    if (pieces.length > take) {
+      emitPlain(pieces.slice(take).join(" "), style);
+      sideState.current = null;
+    } else if (current.remaining <= 0) {
+      sideState.current = null;
+    }
+  };
+
+  const emitImage = (image: PageImage): void => {
+    sideState.current = null;
+    const box = boxes?.get(image.url);
+    if (box !== undefined) {
+      const sideImage: SideImage = { image, cols: box.cols, rows: box.rows };
+      lines.push({ text: "", style: "image", image, sideImage });
+      const remaining = Math.max(0, box.rows - 1);
+      sideState.current = remaining > 0 ? { cols: box.cols, remaining } : null;
+      return;
+    }
+    pushImage(lines, image, rowsOpt);
+  };
+
+  const emitInlineLine = (line: string, style: DocStyle): void => {
+    let lastIndex = 0;
+    let found = false;
+    for (const match of line.matchAll(INLINE_IMAGE)) {
+      found = true;
+      const startIndex = match.index;
+      const before = line.slice(lastIndex, startIndex).trim();
+      if (before.length > 0) {
+        emitText(before, style);
+      }
+      const alt = match[1] ?? "";
+      const url = match[2] ?? "";
+      emitImage(byUrl.get(url) ?? { index: 0, alt, url });
+      lastIndex = startIndex + match[0].length;
+    }
+    if (!found) {
+      emitText(line, style);
+      return;
+    }
+    const after = line.slice(lastIndex).trim();
+    if (after.length > 0) {
+      emitText(after, style);
+    }
+  };
+
   for (const raw of markdown.split("\n")) {
     const line = raw.replace(/\s+$/, "");
     if (inCode) {
@@ -175,6 +219,7 @@ export function buildDocument(
         inCode = false;
         continue;
       }
+      sideState.current = null;
       lines.push({ text: line, style: "code", image: null });
       continue;
     }
@@ -186,7 +231,9 @@ export function buildDocument(
       break;
     }
     if (line.trim().length === 0) {
-      lines.push({ text: "", style: "text", image: null });
+      if (sideState.current === null) {
+        lines.push({ text: "", style: "text", image: null });
+      }
       continue;
     }
     if (isNoiseLine(line)) {
@@ -196,15 +243,29 @@ export function buildDocument(
     if (linkedImage !== null) {
       const alt = linkedImage[1] ?? "";
       const url = linkedImage[2] ?? "";
-      pushImage(lines, byUrl.get(url) ?? { index: 0, alt, url }, rows);
+      emitImage(byUrl.get(url) ?? { index: 0, alt, url });
+      continue;
+    }
+    const imageMatch = /^!\[([^\]]*)\]\(([^)]+)\)$/.exec(line.trim());
+    if (imageMatch !== null) {
+      const alt = imageMatch[1] ?? "";
+      const url = imageMatch[2] ?? "";
+      emitImage(byUrl.get(url) ?? { index: 0, alt, url });
       continue;
     }
     const style = styleOf(line, false);
     if (style === "rule") {
+      sideState.current = null;
       lines.push({ text: line, style, image: null });
       continue;
     }
-    pushTextOrInlineImages(lines, line, style, width, byUrl, rows);
+    emitInlineLine(line, style);
+  }
+  const leftover = sideState.current as { cols: number; remaining: number } | null;
+  if (leftover !== null) {
+    for (let i = 0; i < leftover.remaining; i += 1) {
+      lines.push({ text: "", style: "text", image: null });
+    }
   }
   return lines;
 }

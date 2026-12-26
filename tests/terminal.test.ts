@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { frameString, terminalSize } from "../src/tui/terminal.js";
+import {
+  frameString,
+  supportsKittyKeyboard,
+  syncFrame,
+  terminalSize,
+} from "../src/tui/terminal.js";
 
 describe("frameString", () => {
   it("moves the cursor to each row and clears it", () => {
@@ -64,5 +69,19 @@ describe("terminalSize", () => {
     expect(terminalSize(undefined, undefined)).toEqual({ cols: 80, rows: 24 });
     expect(terminalSize(0, 0)).toEqual({ cols: 80, rows: 24 });
     expect(terminalSize(100, 30)).toEqual({ cols: 100, rows: 30 });
+  });
+});
+
+describe("terminal protocol helpers", () => {
+  it("wraps frames in synchronized updates", () => {
+    expect(syncFrame("FRAME")).toBe("\x1b[?2026hFRAME\x1b[?2026l");
+  });
+
+  it("enables the kitty keyboard protocol only on supporting terminals", () => {
+    expect(supportsKittyKeyboard({ TERM_PROGRAM: "ghostty" })).toBe(true);
+    expect(supportsKittyKeyboard({ KITTY_WINDOW_ID: "1" })).toBe(true);
+    expect(supportsKittyKeyboard({ TERM: "xterm-kitty" })).toBe(true);
+    expect(supportsKittyKeyboard({ TERM_PROGRAM: "WezTerm" })).toBe(true);
+    expect(supportsKittyKeyboard({ TERM: "xterm-256color" })).toBe(false);
   });
 });

@@ -80,3 +80,33 @@ describe("parseKeys mouse", () => {
     expect(parseKeys("\x1b[<0;12M")).toEqual([]);
   });
 });
+
+describe("parseKeys kitty keyboard protocol and clipboard", () => {
+  it("maps CSI u keys and modifier shortcuts", () => {
+    expect(parseKeys("\x1b[97u")).toEqual([{ name: "char", char: "a" }]);
+    expect(parseKeys("\x1b[65;2u")).toEqual([{ name: "char", char: "A" }]);
+    expect(parseKeys("\x1b[13u")).toEqual([{ name: "enter" }]);
+    expect(parseKeys("\x1b[27u")).toEqual([{ name: "esc" }]);
+    expect(parseKeys("\x1b[127u")).toEqual([{ name: "backspace" }]);
+    expect(parseKeys("\x1b[9u")).toEqual([{ name: "tab" }]);
+    expect(parseKeys("\x1b[9;2u")).toEqual([{ name: "shift-tab" }]);
+    expect(parseKeys("\x1b[99;5u")).toEqual([{ name: "ctrl-c" }]);
+    expect(parseKeys("\x1b[118;5u")).toEqual([{ name: "ctrl-v" }]);
+    expect(parseKeys("\x1b[99;9u")).toEqual([{ name: "cmd-c" }]);
+    expect(parseKeys("\x1b[118;9u")).toEqual([{ name: "cmd-v" }]);
+    expect(parseKeys("\x1b[116;5u")).toEqual([{ name: "ctrl-t" }]);
+    expect(parseKeys("\x1b[108;5u")).toEqual([{ name: "ctrl-l" }]);
+  });
+
+  it("parses bracketed paste payloads with newlines", () => {
+    expect(parseKeys("\x1b[200~hello\nworld\x1b[201~")).toEqual([
+      { name: "paste", text: "hello\nworld" },
+    ]);
+  });
+
+  it("parses OSC 52 clipboard replies and ignores queries", () => {
+    expect(parseKeys("\x1b]52;c;aGVsbG8=\x07")).toEqual([{ name: "clipboard", text: "hello" }]);
+    expect(parseKeys("\x1b]52;c;aGVsbG8=\x1b\\")).toEqual([{ name: "clipboard", text: "hello" }]);
+    expect(parseKeys("\x1b]52;c;?\x07")).toEqual([{ name: "clipboard", text: "" }]);
+  });
+});

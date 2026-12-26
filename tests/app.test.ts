@@ -28,6 +28,7 @@ function makeApp(
     width?: number;
     height?: number;
     clipboard?: (text: string) => void;
+    clipboardReader?: () => void;
   } = {},
 ) {
   const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "tweb-app-")) };
@@ -51,6 +52,9 @@ function makeApp(
     now: () => 1000,
     writeExport,
     ...(overrides.clipboard === undefined ? {} : { clipboard: overrides.clipboard }),
+    ...(overrides.clipboardReader === undefined
+      ? {}
+      : { clipboardReader: overrides.clipboardReader }),
   });
   return { app, env, writeExport };
 }
@@ -342,10 +346,11 @@ describe("App images", () => {
     expect(placeholder?.text).toContain("[image: pic]");
     expect(placeholder?.text).not.toContain("https://ex.com/i.png");
     await app.loadVisibleImages();
-    const row = app.render().find((row) => row.text.includes("[image: pic]"));
+    const row = app.render().find((image) => image.image?.includes("\x1b_Ga=T"));
     expect(row?.image).toContain("\x1b_Ga=T");
-    // 1x1 square image: fitted to 8 rows x 16 cols instead of stretching to 80 cols
+    // 1x1 square image: fitted to 8 rows x 16 cols and left-aligned in the margin
     expect(row?.image).toContain("c=16,r=8;");
+    expect(row?.col).toBe(3);
   });
 
   it("keeps the placeholder when image loading fails", async () => {
@@ -359,7 +364,7 @@ describe("App images", () => {
     expect(row?.text).toContain("[image: pic]");
   });
 
-  it("reserves eight rows and only paints images that fit above the status bar", async () => {
+  it("lays text beside the image and only paints images that fit above the status bar", async () => {
     const app = makeApp({
       protocol: "kitty",
       width: 80,
@@ -377,13 +382,19 @@ describe("App images", () => {
       fetchImageImpl: async () => new Uint8Array(Buffer.from(PNG_B64, "base64")),
     }).app;
     await app.openUrl("https://ex.com/a");
+    const imageDoc = app.activeTab.doc.findIndex((line) => line.style === "image");
+    expect(imageDoc).toBeGreaterThanOrEqual(0);
+    // before load: placeholder block
+    expect(app.render().some((row) => row.text.includes("[image: pic]"))).toBe(true);
     await app.loadVisibleImages();
-    const atTop = app.render().find((row) => row.text.includes("[image: pic]"));
-    expect(atTop).toBeDefined();
-    expect(atTop?.image).toBeNull();
+    const beside = app.activeTab.doc[imageDoc + 1];
+    expect(beside?.text).toBe(`${" ".repeat(18)}after`);
+    const atTop = app.render();
+    expect(atTop[2 + imageDoc]?.image).toBeNull();
     app.handleKeys("j");
-    const scrolled = app.render().find((row) => row.text.includes("[image: pic]"));
-    expect(scrolled?.image).toContain("\x1b_Ga=T");
+    const scrolled = app.render();
+    expect(scrolled[2 + imageDoc - 1]?.image).toContain("\x1b_Ga=T");
+    expect(scrolled[2 + imageDoc]?.text).toContain("after");
   });
 
   it("skips image fetching when the protocol is none", async () => {
@@ -415,7 +426,7 @@ describe("App mouse", () => {
     const app = linkApp();
     await app.openUrl("https://ex.com/a");
     app.render();
-    app.handleKeys("\x1b[<0;14;1M");
+    app.handleKeys("\x1b[<0;14;1M\x1b[<0;14;1m");
     expect(app.mode).toBe("address");
     expect(app.input).toBe("https://ex.com/a");
     app.handleKeys("\x7f" + "b"); // drop trailing "a", type "b" -> https://ex.com/b
@@ -549,18 +560,17 @@ describe("App text selection", () => {
     expect(clipboard).toHaveBeenCalledWith("llo world\n\nsecond");
   });
 
-  it("does not start a selection from the URL bar", async () => {
+  it("selects address bar text by dragging without entering edit mode", async () => {
     const { app, clipboard } = selectableApp();
     await app.openUrl("https://ex.com/a");
     app.render();
-    app.handleKeys("\x1b[<0;14;1M");
-    expect(app.mode).toBe("address");
-    app.handleKeys("\x1b");
-    app.render();
-    app.handleKeys("\x1b[<0;1;1M");
-    app.handleKeys("\x1b[<32;7;5M");
-    app.handleKeys("\x1b[<0;7;5m");
-    expect(clipboard).not.toHaveBeenCalled();
+    app.handleKeys("\x1b[<0;13;1M"); // press at URL start
+    app.handleKeys("\x1b[<32;30;1M"); // drag right along the bar
+    app.handleKeys("\x1b[<0;30;1m");
+    expect(app.mode).toBe("normal");
+    expect(clipboard).toHaveBeenCalled();
+    const copied = clipboard.mock.calls[0]?.[0] ?? "";
+    expect(copied).toContain("https://");
   });
 });
 
@@ -614,9 +624,9 @@ describe("App image zoom modal", () => {
     const imageRow = app.render().findIndex((row) => row.text.includes("[image: pic]"));
     app.handleKeys(`\x1b[<0;1;${imageRow + 1}M\x1b[<0;1;${imageRow + 1}m`);
     await app.loadVisibleImages();
-    app.handleKeys("\x1b[<0;31;6M"); // inside: rows 1..18, cols 22..57
+    app.handleKeys("\x1b[<0;31;6M\x1b[<0;31;6m"); // inside: rows 1..18, cols 22..57
     expect(app.mode).toBe("image");
-    app.handleKeys("\x1b[<0;1;1M"); // title row, outside
+    app.handleKeys("\x1b[<0;1;1M\x1b[<0;1;1m"); // title row, outside
     expect(app.mode).toBe("normal");
   });
 
@@ -718,14 +728,14 @@ describe("App top bar navigation buttons", () => {
     await app.openUrl("https://ex.com/a");
     await app.openUrl("https://ex.com/b");
     expect(app.render()[0]?.text).toContain("←");
-    app.handleKeys("\x1b[<0;2;1M"); // back glyph at column 1
+    app.handleKeys("\x1b[<0;2;1M\x1b[<0;2;1m"); // back button zone
     await app.settle();
     expect(app.activeTab.url).toBe("https://ex.com/a");
-    app.handleKeys("\x1b[<0;5;1M"); // forward button zone
+    app.handleKeys("\x1b[<0;5;1M\x1b[<0;5;1m"); // forward button zone
     await app.settle();
     expect(app.activeTab.url).toBe("https://ex.com/b");
     const before = loads.length;
-    app.handleKeys("\x1b[<0;9;1M"); // reload button zone
+    app.handleKeys("\x1b[<0;9;1M\x1b[<0;9;1m"); // reload button zone
     await app.settle();
     expect(loads.length).toBe(before + 1);
     expect(app.activeTab.url).toBe("https://ex.com/b");
@@ -742,8 +752,8 @@ describe("App top bar navigation buttons", () => {
     await app.openUrl("https://ex.com/a");
     expect(app.render()[0]?.text).toContain("\x1b[2m ←  \x1b[22m");
     expect(app.render()[0]?.text).toContain("\x1b[2m →  \x1b[22m");
-    app.handleKeys("\x1b[<0;2;1M");
-    app.handleKeys("\x1b[<0;5;1M");
+    app.handleKeys("\x1b[<0;2;1M\x1b[<0;2;1m");
+    app.handleKeys("\x1b[<0;5;1M\x1b[<0;5;1m");
     await app.settle();
     expect(app.activeTab.url).toBe("https://ex.com/a");
   });
@@ -761,13 +771,13 @@ describe("App top bar hit areas and URL double-click", () => {
     await app.openUrl("https://ex.com/a");
     await app.openUrl("https://ex.com/b");
     // column 0 (start of back zone) and column 3 (end of back zone) both go back
-    app.handleKeys("\x1b[<0;1;1M");
+    app.handleKeys("\x1b[<0;1;1M\x1b[<0;1;1m");
     await app.settle();
     expect(app.activeTab.url).toBe("https://ex.com/a");
-    app.handleKeys("\x1b[<0;5;1M"); // col 4 start of forward zone
+    app.handleKeys("\x1b[<0;5;1M\x1b[<0;5;1m"); // col 4 start of forward zone
     await app.settle();
     expect(app.activeTab.url).toBe("https://ex.com/b");
-    app.handleKeys("\x1b[<0;12;1M"); // col 11 end of reload zone
+    app.handleKeys("\x1b[<0;12;1M\x1b[<0;12;1m"); // col 11 end of reload zone
     await app.settle();
     expect(app.activeTab.url).toBe("https://ex.com/b");
   });
@@ -776,10 +786,10 @@ describe("App top bar hit areas and URL double-click", () => {
     const { app } = makeApp();
     await app.openUrl("https://ex.com/a");
     app.render();
-    app.handleKeys("\x1b[<0;14;1M"); // first click on URL text
+    app.handleKeys("\x1b[<0;14;1M\x1b[<0;14;1m"); // first click on URL text
     expect(app.mode).toBe("address");
     expect(app.input).toBe("https://ex.com/a");
-    app.handleKeys("\x1b[<0;14;1M"); // second click within 500ms -> select all
+    app.handleKeys("\x1b[<0;14;1M\x1b[<0;14;1m"); // second click within 500ms -> select all
     expect(app.render()[0]?.text).toContain("\x1b[7mhttps://ex.com/a\x1b[27m");
     app.handleKeys("\x7f");
     expect(app.input).toBe("");
@@ -793,13 +803,103 @@ describe("App top bar hit areas and URL double-click", () => {
     const { app } = makeApp();
     await app.openUrl("https://ex.com/a");
     app.render();
-    app.handleKeys("\x1b[<0;14;1M\x1b[<0;14;1M");
+    app.handleKeys("\x1b[<0;14;1M\x1b[<0;14;1m\x1b[<0;14;1M\x1b[<0;14;1m");
     app.handleKeys("x");
     expect(app.input).toBe("x");
     app.handleKeys("\x1b"); // cancel
     app.render();
-    app.handleKeys("\x1b[<0;14;1M\x1b[<0;14;1M");
+    app.handleKeys("\x1b[<0;14;1M\x1b[<0;14;1m\x1b[<0;14;1M\x1b[<0;14;1m");
     app.handleKeys("\x1b[3~");
     expect(app.input).toBe("");
+  });
+});
+
+describe("App clipboard shortcuts and universal selection", () => {
+  it("copies a screen selection with Cmd-C and Ctrl-V/Cmd-V request the clipboard", async () => {
+    const clipboard = vi.fn();
+    const reader = vi.fn();
+    const { app } = makeApp({ clipboard, clipboardReader: reader });
+    await app.openUrl("https://ex.com/a");
+    app.render();
+    app.handleKeys("\x1b[<0;13;1M\x1b[<32;30;1M\x1b[<0;30;1m");
+    expect(clipboard).toHaveBeenCalledTimes(1);
+    clipboard.mockClear();
+    app.handleKeys("\x1b[99;9u"); // Cmd-C
+    expect(clipboard).toHaveBeenCalledTimes(1);
+    app.handleKeys("\x1b[118;5u"); // Ctrl-V
+    expect(reader).toHaveBeenCalledTimes(1);
+    app.handleKeys("\x1b[118;9u"); // Cmd-V
+    expect(reader).toHaveBeenCalledTimes(2);
+  });
+
+  it("pastes clipboard text into the URL bar and replaces a select-all", async () => {
+    const { app } = makeApp();
+    await app.openUrl("https://ex.com/a");
+    app.render();
+    app.handleKeys("\x0c"); // Ctrl-L edit
+    app.handleKeys("\x1b]52;c;aHR0cHM6Ly9uZXcuZXgveA==\x07"); // https://new.ex/x
+    expect(app.input).toBe("https://ex.com/a");
+    app.handleKeys("\x1b");
+    app.render();
+    app.handleKeys("\x1b[<0;14;1M\x1b[<0;14;1m\x1b[<0;14;1M\x1b[<0;14;1m");
+    expect(app.render()[0]?.text).toContain("\x1b[7mhttps://ex.com/a\x1b[27m");
+    app.handleKeys("\x1b[118;5u"); // Ctrl-V requests clipboard
+    app.handleKeys("\x1b]52;c;aHR0cHM6Ly9uZXcuZXgveA==\x07");
+    expect(app.input).toBe("https://new.ex/x");
+    app.handleKeys("\r");
+    await app.settle();
+    expect(app.activeTab.url).toBe("https://new.ex/x");
+  });
+
+  it("handles bracketed paste including split chunks and replaces selected URL", async () => {
+    const { app } = makeApp();
+    await app.openUrl("https://ex.com/a");
+    app.handleKeys("\x0c");
+    app.handleKeys("\x1b[200~hello ");
+    app.handleKeys("world\x1b[201~");
+    expect(app.input).toBe("https://ex.com/ahello world");
+  });
+
+  it("selects and copies text rendered in help and bookmarks overlays", async () => {
+    const clipboard = vi.fn();
+    const { app } = makeApp({ clipboard });
+    await app.openUrl("https://ex.com/a");
+    app.render();
+    app.handleKeys("?");
+    app.render();
+    app.handleKeys("\x1b[<0;3;3M"); // press row 2 col 0
+    app.handleKeys("\x1b[<32;12;3M");
+    app.handleKeys("\x1b[<0;12;3m");
+    expect(clipboard).toHaveBeenCalled();
+    expect(clipboard.mock.calls[0]?.[0]).toContain("tweb");
+  });
+
+  it("selects and copies text in the image modal", async () => {
+    const clipboard = vi.fn();
+    const { app } = makeApp({
+      clipboard,
+      width: 80,
+      height: 20,
+      protocol: "kitty",
+      loadPageImpl: async (url) => ({
+        url,
+        article: article({
+          html: '<p><img src="https://ex.com/i.png" alt="pic"></p>',
+          text: "x",
+          images: [{ index: 1, alt: "pic", url: "https://ex.com/i.png" }],
+        }),
+        usedHeadless: false,
+      }),
+    });
+    await app.openUrl("https://ex.com/a");
+    const imageRow = app.render().findIndex((row) => row.text.includes("[image: pic]"));
+    app.handleKeys(`\x1b[<0;1;${imageRow + 1}M\x1b[<0;1;${imageRow + 1}m`);
+    expect(app.mode).toBe("image");
+    const rows = app.render();
+    const title = rows[0]?.text ?? "";
+    expect(title).toContain("Esc");
+    app.handleKeys("\x1b[<0;3;1M\x1b[<32;10;1M\x1b[<0;10;1m");
+    expect(clipboard).toHaveBeenCalled();
+    expect(app.mode).toBe("image"); // drag keeps the modal open
   });
 });
