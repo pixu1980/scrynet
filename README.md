@@ -37,7 +37,7 @@ Requires Node 22+ and an interactive terminal (TTY) for browsing.
 | `Ctrl-T` `Ctrl-W` | new tab / close tab (Chrome-style) |
 | `t` `w` `]` `[` | new tab / close tab / next tab / prev tab |
 | `E` | export current page markdown to `<slug>.md` in cwd |
-| Mouse | click URL bar to edit; click a link to follow it in tweb; click an image (its left column) to open a centered zoom modal (click outside or `Esc` closes it); drag to select any rendered text — viewport, overlays, top bar, status bar, modal — (release copies it via OSC 52; `Esc` clears selection); wheel scrolls 3 lines |
+| Mouse | click URL bar to edit; click a link to follow it in tweb; click an image (its left column) to open a centered zoom modal (click outside or `Esc` closes it); drag to select any rendered text — viewport, overlays, top bar, status bar, modal — (release copies it via OSC 52; `Esc` clears selection); wheel scrolls 1 line per tick (smooth on trackpad, horizontal gestures ignored) |
 | `Tab` / `Shift-Tab` | focus next / previous link (highlighted inverse+bold, scrolls into view) |
 | `Enter` | follow the focused link (when none focused, does nothing) |
 | `1-9` | follow numbered link |

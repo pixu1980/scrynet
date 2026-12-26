@@ -163,6 +163,7 @@ const NAV_BACK_START = 0;
 const NAV_FORWARD_START = NAV_BACK_START + NAV_BUTTON_WIDTH;
 const NAV_RELOAD_START = NAV_FORWARD_START + NAV_BUTTON_WIDTH;
 const NAV_URL_START = NAV_RELOAD_START + NAV_BUTTON_WIDTH;
+const WHEEL_STEP = 1;
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 const HELP_LINES = [
@@ -1485,9 +1486,9 @@ export class App {
     const row = event.y - 1;
     const column = event.x - 1;
     if ((event.button & 64) !== 0) {
-      if (!event.release && this.modeValue !== "image") {
+      if (!event.release && this.modeValue !== "image" && (event.button & 2) === 0) {
         const up = (event.button & 1) === 0;
-        this.scrollBy(up ? -3 : 3);
+        this.scrollBy(up ? -WHEEL_STEP : WHEEL_STEP);
       }
       return;
     }

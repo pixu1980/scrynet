@@ -488,12 +488,23 @@ describe("App mouse", () => {
     expect(app.activeTab.url).toBe("https://ex.com/a");
   });
 
-  it("scrolls three lines per wheel event", async () => {
+  it("scrolls one line per wheel event for a natural trackpad feel", async () => {
     const { app } = makeApp({ height: 10 });
     await app.openUrl("https://ex.com/a");
     app.handleKeys("\x1b[<65;11;11M");
+    expect(app.activeTab.scroll).toBe(1);
+    app.handleKeys("\x1b[<65;11;11M\x1b[<65;11;11M");
     expect(app.activeTab.scroll).toBe(3);
     app.handleKeys("\x1b[<64;11;11M");
+    expect(app.activeTab.scroll).toBe(2);
+    app.handleKeys("\x1b[<68;11;11M"); // shift + wheel up still scrolls up
+    expect(app.activeTab.scroll).toBe(1);
+  });
+
+  it("ignores horizontal wheel gestures", async () => {
+    const { app } = makeApp({ height: 10 });
+    await app.openUrl("https://ex.com/a");
+    app.handleKeys("\x1b[<66;11;11M\x1b[<67;11;11M");
     expect(app.activeTab.scroll).toBe(0);
   });
 
