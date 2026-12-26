@@ -42,6 +42,7 @@ export interface ScreenRow {
   readonly text: string;
   readonly image: string | null;
   readonly col?: number;
+  readonly bar?: string;
 }
 
 interface ModalState {
@@ -450,6 +451,11 @@ export class App {
   private readonly imageBytes = new Map<string, Uint8Array>();
   private readonly linkHits = new Map<number, readonly LinkHit[]>();
   private readonly imageHits = new Map<number, ImageHit>();
+  private tabCells: Array<{
+    readonly start: number;
+    readonly end: number;
+    readonly index: number;
+  }> = [];
   private readonly imageBoxes = new Map<string, ImageBox>();
   private modal: ModalState | null = null;
   private addressSelectAll = false;
@@ -552,7 +558,7 @@ export class App {
 
   /** Reading width: cap long lines so text stays comfortable to read. */
   private contentWidth(): number {
-    return Math.max(20, Math.min(this.width - MARGIN * 2, MAX_CONTENT_WIDTH));
+    return Math.max(20, Math.min(this.width - MARGIN * 2 - 1, MAX_CONTENT_WIDTH));
   }
 
   private maxScroll(): number {
@@ -1337,6 +1343,17 @@ export class App {
     if (mode !== "normal" && mode !== "address") {
       return;
     }
+    if (row === 1) {
+      const cell = this.tabCells.find(
+        (candidate) => column >= candidate.start && column < candidate.end,
+      );
+      if (cell !== undefined) {
+        this.activeTabIndex = cell.index;
+        this.modeValue = "normal";
+        this.message = "";
+      }
+      return;
+    }
     if (row === 0) {
       if (column >= NAV_BACK_START && column < NAV_BACK_START + NAV_BUTTON_WIDTH) {
         this.enqueue(() => this.goHistory(-1));
@@ -1589,6 +1606,84 @@ export class App {
         }
       }
       this.buildModalEscape(bytes);
+    }
+  }
+
+  private renderTabBar(): string {
+    const count = this.tabList.length;
+    this.tabCells = [];
+    if (count === 0) {
+      return `\x1b[2m${"─".repeat(this.width)}\x1b[22m`;
+    }
+    const separator = 1;
+    let cellWidth = Math.min(
+      24,
+      Math.max(10, Math.floor((this.width - (count - 1) * separator) / count) - 1),
+    );
+    if (cellWidth < 6) {
+      cellWidth = Math.min(24, Math.max(6, Math.floor((this.width - separator) / 1) - 4));
+    }
+    const total = count * cellWidth + (count - 1) * separator;
+    let first = 0;
+    let visibleCount = count;
+    if (total > this.width) {
+      visibleCount = Math.max(1, Math.floor((this.width + separator) / (cellWidth + separator)));
+      first = Math.max(
+        0,
+        Math.min(this.activeTabIndex - Math.floor(visibleCount / 2), count - visibleCount),
+      );
+    }
+    const parts: string[] = [];
+    let col = 0;
+    for (let i = first; i < Math.min(count, first + visibleCount); i += 1) {
+      const tab = this.tabList[i];
+      if (tab === undefined) {
+        continue;
+      }
+      if (col > 0) {
+        parts.push("\x1b[2m│\x1b[22m");
+        col += 1;
+      }
+      const raw = `${i + 1}: ${tab.title.length > 0 ? tab.title : tab.url.length > 0 ? tab.url : "New tab"}`;
+      const label = truncate(raw, cellWidth - 1);
+      const padded = ` ${label}${" ".repeat(Math.max(0, cellWidth - 1 - label.length))}`;
+      const active = i === this.activeTabIndex;
+      this.tabCells.push({ start: col, end: col + cellWidth, index: i });
+      parts.push(active ? `\x1b[7m${padded}\x1b[27m` : `\x1b[2m${padded}\x1b[22m`);
+      col += cellWidth;
+    }
+    if (col < this.width) {
+      parts.push(`\x1b[2m${"─".repeat(this.width - col)}\x1b[22m`);
+    }
+    return ansiTruncate(parts.join(""), this.width);
+  }
+
+  private applyScrollbar(rows: ScreenRow[]): void {
+    const tab = this.tab;
+    const viewport = this.viewportRows();
+    const total = tab.doc.length;
+    if (total <= viewport) {
+      return;
+    }
+    const maxScroll = Math.max(0, this.maxScroll());
+    const thumbSize = Math.max(1, Math.round((viewport * viewport) / total));
+    const thumbStart =
+      maxScroll === 0
+        ? 0
+        : Math.min(
+            viewport - thumbSize,
+            Math.round((tab.scroll / maxScroll) * (viewport - thumbSize)),
+          );
+    for (let i = 0; i < viewport; i += 1) {
+      const row = rows[2 + i];
+      if (row === undefined) {
+        break;
+      }
+      const isThumb = i >= thumbStart && i < thumbStart + thumbSize;
+      rows[2 + i] = {
+        ...row,
+        bar: isThumb ? "\x1b[1m┃\x1b[22m" : "\x1b[2m│\x1b[22m",
+      };
     }
   }
 
@@ -1845,12 +1940,13 @@ export class App {
     }
     const rows: ScreenRow[] = [
       { text: this.addressRow(tab), image: null },
-      { text: `\x1b[2m${"─".repeat(this.width)}\x1b[22m`, image: null },
+      { text: this.renderTabBar(), image: null },
     ];
     rows.push(...this.viewportContent(tab, 2));
     while (rows.length < height - 2) {
       rows.push({ text: "", image: null });
     }
+    this.applyScrollbar(rows);
     rows.push({ text: `\x1b[2m${"─".repeat(this.width)}\x1b[22m`, image: null });
     rows.push({ text: this.statusLine(), image: null });
     const finalRows = rows.slice(0, height);

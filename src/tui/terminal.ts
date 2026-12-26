@@ -86,18 +86,28 @@ export function frameString(
 ): string {
   let out = `${ESC}H${clearImages}`;
   rows.forEach((row, index) => {
+    const bar = row.bar === undefined ? "" : `${ESC}${index + 1};${width}H${row.bar}`;
     if (row.image !== null && !drawImages) {
+      if (bar.length > 0) {
+        out += bar;
+      }
       return;
     }
     out += `${ESC}${index + 1};1H${ESC}2K`;
     if (row.image !== null) {
+      if (bar.length > 0) {
+        out += bar;
+      }
       return;
     }
     if (row.text.includes("\x1b[")) {
       out += row.text;
-      return;
+    } else {
+      out += row.text.length > width ? row.text.slice(0, width) : row.text;
     }
-    out += row.text.length > width ? row.text.slice(0, width) : row.text;
+    if (bar.length > 0) {
+      out += bar;
+    }
   });
   if (drawImages) {
     // Paint images after every text row so line clears and later rows cannot wipe them.

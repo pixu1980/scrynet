@@ -145,3 +145,13 @@ describe("imagePaintDecision", () => {
     expect(decision.clear).toBe(true);
   });
 });
+
+describe("frameString scrollbar bar", () => {
+  it("emits bar glyphs at the last column, even for untouched image rows", () => {
+    const frame = frameString([{ text: "hi", image: null, bar: "\x1b[1m┃\x1b[22m" }], 10);
+    expect(frame).toContain("\x1b[1;10H\x1b[1m┃\x1b[22m");
+    const skipped = frameString([{ text: "", image: "\x1b_Gimg\x1b\\", bar: "┃" }], 10, "", false);
+    expect(skipped).toContain("\x1b[1;10H┃");
+    expect(skipped).not.toContain("\x1b_Gimg");
+  });
+});

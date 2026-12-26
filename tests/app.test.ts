@@ -1210,3 +1210,66 @@ describe("App keyboard link focus", () => {
     expect(app.activeTab.url).toBe("https://ex.com/a");
   });
 });
+
+describe("App tab bar and thin scrollbar", () => {
+  function titledApp() {
+    return makeApp({
+      width: 80,
+      height: 20,
+      loadPageImpl: async (url) => ({
+        url,
+        article: article({ title: `T ${url}` }),
+        usedHeadless: false,
+      }),
+    }).app;
+  }
+
+  it("renders tabs in the strip row with the active one highlighted and clickable", async () => {
+    const app = titledApp();
+    await app.openUrl("https://ex.com/a");
+    let strip = app.render()[1]?.text ?? "";
+    expect(strip).toContain("1: T https://ex.com/a");
+    expect(strip).toContain("\x1b[7m 1:");
+    app.handleKeys("t");
+    expect(app.mode).toBe("address");
+    expect(app.render()[1]?.text).toContain("2: New tab");
+    app.handleKeys("\x1b");
+    await app.openUrl("https://ex.com/b");
+    strip = app.render()[1]?.text ?? "";
+    expect(strip).toContain("1: T https://ex.com/a");
+    expect(strip).toContain("2: T https://ex.com/b");
+    expect(strip).toContain("\x1b[7m 2:");
+    expect(strip).toContain("\x1b[2m 1:");
+    // click the first tab cell (row 1 -> y=2, column 0 -> x=1)
+    app.handleKeys("\x1b[<0;2;2M\x1b[<0;2;2m");
+    expect(app.activeTab.url).toBe("https://ex.com/a");
+    expect(app.render()[1]?.text).toContain("\x1b[7m 1:");
+  });
+
+  it("draws a thin scrollbar on the right when the page is scrollable", async () => {
+    const app = titledApp();
+    await app.openUrl("https://ex.com/a");
+    let rows = app.render();
+    // viewport rows are 2..7 for height 20? viewport = height-4 = 16 -> rows 2..17
+    expect(rows[2]?.bar).toContain("┃");
+    expect(rows[17]?.bar).toContain("│");
+    app.handleKeys("G");
+    rows = app.render();
+    expect(rows[17]?.bar).toContain("┃");
+    expect(rows[2]?.bar).toContain("│");
+  });
+
+  it("hides the scrollbar when the page fits in the viewport", async () => {
+    const { app } = makeApp({
+      width: 80,
+      height: 20,
+      loadPageImpl: async (url) => ({
+        url,
+        article: article({ html: "<p>short</p>", text: "short" }),
+        usedHeadless: false,
+      }),
+    });
+    await app.openUrl("https://ex.com/a");
+    expect(app.render()[2]?.bar).toBeUndefined();
+  });
+});
