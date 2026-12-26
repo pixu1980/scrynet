@@ -1,7 +1,7 @@
 import { Readability } from "@mozilla/readability";
 import { parseHTML } from "linkedom";
 import { resolveLink } from "../fetch/url.js";
-import { stripElements } from "./strip.js";
+import { pruneBoilerplate, stripElements } from "./strip.js";
 
 export interface PageLink {
   readonly index: number;
@@ -116,6 +116,7 @@ export function extractPage(
   }
   const document = parseDocument(html);
   const documentTitle = safeDocumentTitle(document);
+  pruneBoilerplate(document);
   stripElements(document, selectors);
 
   let contentHtml = "";

@@ -21,6 +21,14 @@ export function syncFrame(frame: string): string {
   return `\x1b[?2026h${frame}\x1b[?2026l`;
 }
 
+/** Frame-change guard: skip identical repaints (e.g. wheel at scroll end). */
+export function nextFrame(
+  previous: string,
+  next: string,
+): { readonly frame: string; readonly changed: boolean } {
+  return { frame: next, changed: previous !== next };
+}
+
 /** Terminal size with sane fallbacks when the TTY reports zero or nothing. */
 export function terminalSize(
   columns: number | undefined,
@@ -79,6 +87,7 @@ export function runTerminal(app: App): Promise<void> {
   return new Promise<void>((resolve) => {
     let done = false;
     let painting = false;
+    let lastFrame = "";
 
     const finish = () => {
       if (done) {
@@ -92,6 +101,7 @@ export function runTerminal(app: App): Promise<void> {
       stdin.pause();
       stdin.off("data", onData);
       stdout.off("resize", onResize);
+      clearInterval(spinnerTimer);
       resolve();
     };
 
@@ -99,7 +109,13 @@ export function runTerminal(app: App): Promise<void> {
       if (done) {
         return;
       }
-      stdout.write(syncFrame(frameString(app.render(), cols, clearImages)));
+      const candidate = syncFrame(frameString(app.render(), cols, clearImages));
+      const { frame, changed } = nextFrame(lastFrame, candidate);
+      if (!changed) {
+        return;
+      }
+      lastFrame = frame;
+      stdout.write(frame);
     };
 
     const paintWithImages = async () => {
@@ -117,6 +133,9 @@ export function runTerminal(app: App): Promise<void> {
 
     const onData = (chunk: Buffer | string) => {
       app.handleKeys(typeof chunk === "string" ? chunk : chunk.toString("utf8"));
+      queueMicrotask(() => {
+        paint();
+      });
       void app.settle().then(() => {
         if (app.quit) {
           finish();
@@ -127,9 +146,17 @@ export function runTerminal(app: App): Promise<void> {
       });
     };
 
+    const spinnerTimer = setInterval(() => {
+      if (app.loading) {
+        app.tickSpinner();
+        paint();
+      }
+    }, 90);
+
     const onResize = () => {
       ({ cols, rows } = terminalSize(stdout.columns, stdout.rows));
       app.resize(cols, rows);
+      lastFrame = "";
       paint();
     };
 

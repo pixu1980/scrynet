@@ -960,3 +960,27 @@ describe("App broken image handling", () => {
     expect(rendered).not.toContain("](#");
   });
 });
+
+describe("App loading feedback", () => {
+  it("shows a loading spinner in the status bar while fetching", async () => {
+    const deferred: { resolve: (value: LoadedPage) => void } = { resolve: () => {} };
+    const { app } = makeApp({
+      loadPageImpl: async () =>
+        new Promise<LoadedPage>((resolve) => {
+          deferred.resolve = resolve;
+        }),
+    });
+    const pending = app.openUrl("https://ex.com/slow");
+    expect(app.loading).toBe(true);
+    const first = app.render().at(-1)?.text ?? "";
+    expect(first).toContain("Loading https://ex.com/slow");
+    expect(first).toContain("⠋");
+    app.tickSpinner();
+    const second = app.render().at(-1)?.text ?? "";
+    expect(second).toContain("⠙");
+    deferred.resolve({ url: "https://ex.com/slow", article: article(), usedHeadless: false });
+    await pending;
+    expect(app.loading).toBe(false);
+    expect(app.render().at(-1)?.text ?? "").not.toContain("Loading");
+  });
+});

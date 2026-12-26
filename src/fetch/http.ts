@@ -15,6 +15,25 @@ export class HttpStatusError extends Error {
   }
 }
 
+/** Decode a response body honoring Content-Type charset and meta charset. */
+export function decodeHtmlBytes(bytes: Uint8Array, contentType: string): string {
+  const headerMatch = /charset\s*=\s*["']?([\w-]+)/i.exec(contentType);
+  let label = headerMatch?.[1]?.toLowerCase() ?? "";
+  if (label.length === 0) {
+    const head = Buffer.from(bytes.subarray(0, 2048)).toString("latin1");
+    const meta = /<meta[^>]+charset\s*=\s*["']?([\w-]+)/i.exec(head);
+    label = meta?.[1]?.toLowerCase() ?? "";
+  }
+  if (label.length === 0 || label === "utf-8" || label === "utf8") {
+    return new TextDecoder("utf-8").decode(bytes);
+  }
+  try {
+    return new TextDecoder(label).decode(bytes);
+  } catch {
+    return new TextDecoder("utf-8").decode(bytes);
+  }
+}
+
 export interface FetchedPage {
   readonly url: string;
   readonly status: number;
@@ -121,7 +140,8 @@ export async function fetchPage(
     throw new Error(`Unsupported content type for ${url}: ${contentType}`);
   }
 
-  const body = await response.text();
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  const body = decodeHtmlBytes(bytes, contentType);
   const entry: CachedPage = {
     url: response.url !== "" ? response.url : url,
     status: response.status,

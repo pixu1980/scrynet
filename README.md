@@ -30,7 +30,7 @@ Requires Node 22+ and an interactive terminal (TTY) for browsing.
 | `/` | search in page (`Enter` confirm, `n`/`N` next/prev) |
 | `j` `k` `d` `u` `g` `G` | scroll line / page / top / bottom |
 | `b` `f` | back / forward |
-| `Ctrl-R` | reload current page |
+| `Ctrl-R` | reload current page (status bar shows `⠋ Loading <url>…` with a spinner while fetching) |
 | `Space` `d` `u` | page down / page up |
 | `m` | toggle bookmark |
 | `v` | bookmarks list (`1-9` opens, `Esc` closes) |
@@ -49,9 +49,17 @@ Requires Node 22+ and an interactive terminal (TTY) for browsing.
 1. **Fetch** — `fetch` with a transparent `tweb/<version>` user agent, per-host
    rate limit, timeout and disk cache. Tracking query parameters are removed
    before the request; page JavaScript never runs.
-2. **Extract** — blocklist selectors remove ads, cookie/consent banners, social
-   widgets and chrome (`script`/`style`/`iframe`/`nav`/`footer`), then
-   `@mozilla/readability` picks the main content.
+2. **Extract** — `pruneBoilerplate` removes navigation, menus, headers,
+   sidebars, widgets, banners, ads, search forms and dark-pattern classes (by
+   tag, role and class/id), protecting blocks that contain real paragraphs or
+   an `<article>`; blocklist selectors then remove ads, cookie/consent
+   banners, social widgets and chrome (`script`/`style`/`iframe`/`nav`/
+   `footer`), and `@mozilla/readability` picks the main content. Pages are
+   decoded with the charset from `Content-Type` or `<meta charset>` (latin-1
+   sites no longer produce mojibake). Image-only thumbnail links whose alt
+   text is headline-length are dropped; decorative `alt=""` and SVG images
+   are skipped, so div-soup portals (e.g. hwupgrade.it) render as compact
+   link cards instead of menus and empty image blocks.
 3. **Fallback** — if extracted text is below `headless.thresholdChars` and
    `headless.enabled` is true, the page is re-rendered in system Chrome via
    `playwright-core` (no bundled browser), blocking images/fonts/stylesheets
@@ -99,7 +107,9 @@ Requires Node 22+ and an interactive terminal (TTY) for browsing.
    centered modal on the full screen: the image is fitted to the terminal
    (same aspect math), borders show the alt text and URL; click outside the
    picture or press `Esc` to close. Frames are wrapped in a synchronized
-   update (`CSI ?2026h/l`) so images do not flicker while scrolling, and the
+   update (`CSI ?2026h/l`) so images do not flicker while scrolling; identical
+   frames are skipped (wheel at the scroll end repaints nothing), navigation
+   shows a loading spinner, and the
    kitty keyboard protocol is enabled on supporting terminals so `Cmd-C`/
    `Cmd-V` arrive as keys, along with bracketed paste (`CSI ?2004h`).
 5. **State** — XDG directories:

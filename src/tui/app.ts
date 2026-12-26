@@ -148,6 +148,7 @@ const NAV_BACK_START = 0;
 const NAV_FORWARD_START = NAV_BACK_START + NAV_BUTTON_WIDTH;
 const NAV_RELOAD_START = NAV_FORWARD_START + NAV_BUTTON_WIDTH;
 const NAV_URL_START = NAV_RELOAD_START + NAV_BUTTON_WIDTH;
+const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 const HELP_LINES = [
   "tweb help — press any key to close",
@@ -432,6 +433,9 @@ export class App {
   private modal: ModalState | null = null;
   private addressSelectAll = false;
   private lastUrlClick: { readonly time: number; readonly column: number } | null = null;
+  private loadingValue = false;
+  private loadingUrl = "";
+  private spinnerIndex = 0;
 
   constructor(options: AppOptions) {
     this.config = options.config;
@@ -464,6 +468,17 @@ export class App {
 
   get quit(): boolean {
     return this.quitFlag;
+  }
+
+  get loading(): boolean {
+    return this.loadingValue;
+  }
+
+  /** Advance the loading spinner; the terminal calls this while fetching. */
+  tickSpinner(): void {
+    if (this.loadingValue) {
+      this.spinnerIndex = (this.spinnerIndex + 1) % SPINNER.length;
+    }
   }
 
   get protocol(): ImageProtocol {
@@ -562,14 +577,18 @@ export class App {
       this.message = `Error: ${reason}`;
       return;
     }
+    this.loadingValue = true;
+    this.loadingUrl = normalized;
     let loaded: LoadedPage;
     try {
       loaded = await this.loadPageImpl(normalized, this.config);
     } catch (error) {
+      this.loadingValue = false;
       const reason = error instanceof Error ? error.message : String(error);
       this.message = `Error: ${reason}`;
       return;
     }
+    this.loadingValue = false;
     const markdown = articleToMarkdown(loaded.article);
     const doc = buildDocument(markdown, this.contentWidth(), loaded.article.images, {
       imageRows: this.imageRows(),
@@ -1471,6 +1490,9 @@ export class App {
       left = " bookmarks — 1-9 open, esc close";
     } else if (this.modeValue === "help") {
       left = " help — any key closes";
+    } else if (this.loadingValue) {
+      const glyph = SPINNER[this.spinnerIndex % SPINNER.length] ?? "⠋";
+      left = ` ${glyph} Loading ${this.loadingUrl}…`;
     } else if (this.message.length > 0) {
       left = ` ${this.message}`;
     } else {

@@ -92,3 +92,34 @@ describe("extractPage", () => {
     ]);
   });
 });
+
+describe("pruneBoilerplate", () => {
+  it("removes menus, headers, widgets and banners but keeps the article prose", () => {
+    const html = `<html><body>
+      <div id="header"><div class="logo">Sito</div><ul class="menu"><li>HOME</li><li>HARDWARE</li></ul></div>
+      <div class="submenu shadow"><ul class="voci"><li>FOTOGRAFIA</li><li>SOFTWARE</li></ul></div>
+      <div class="banner728x90">ADVERT</div>
+      <div class="sidebar widget">Widgets</div>
+      <div class="news-item"><a href="https://ex.com/n"><img src="/t.jpg" alt=""><span class="titolo">Notizia del giorno</span></a></div>
+      <article><header><h1>Titolo Articolo</h1></header>
+        <p>${"Paragrafo di contenuto reale del sito, con abbastanza parole per superare il filtro. ".repeat(6)}</p>
+      </article>
+    </body></html>`;
+    const page = extractPage(html, "https://ex.com/", BUILTIN_BLOCKLIST);
+    expect(page.text).toContain("Titolo Articolo");
+    expect(page.text).toContain("Paragrafo di contenuto reale");
+    expect(page.text).not.toContain("HOME");
+    expect(page.text).not.toContain("FOTOGRAFIA");
+    expect(page.text).not.toContain("ADVERT");
+    expect(page.text).not.toContain("Widgets");
+  });
+
+  it("keeps a header that holds the article title", () => {
+    const page = extractPage(
+      "<html><body><header><h1>Titolo</h1></header><p>Testo</p></body></html>",
+      "https://ex.com/",
+      BUILTIN_BLOCKLIST,
+    );
+    expect(page.text).toContain("Titolo");
+  });
+});

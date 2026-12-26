@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultConfig } from "../src/config/config.js";
 import { readCache, writeCache } from "../src/fetch/cache.js";
-import { fetchPage, resetRateLimits } from "../src/fetch/http.js";
+import { decodeHtmlBytes, fetchPage, resetRateLimits } from "../src/fetch/http.js";
 import { normalizeUrl, resolveLink, sanitizeUrl } from "../src/fetch/url.js";
 
 describe("url", () => {
@@ -241,5 +241,28 @@ describe("fetchPage", () => {
     });
     expect(page.body).toBe("just text");
     expect(htmlResponse).toBeDefined();
+  });
+});
+
+describe("charset decoding", () => {
+  it("decodes latin-1 bytes honoring the Content-Type charset", () => {
+    const bytes = new Uint8Array([
+      0x63, 0x69, 0x61, 0x6f, 0x20, 0xe8, 0x20, 0x62, 0x65, 0x6c, 0x6c, 0x6f,
+    ]);
+    expect(decodeHtmlBytes(bytes, "text/html; charset=iso-8859-1")).toBe("ciao è bello");
+  });
+
+  it("sniffs meta charset when the header has none", () => {
+    const prefix = Buffer.from('<html><head><meta charset="iso-8859-1"></head><body>', "latin1");
+    const tail = new Uint8Array([0xe0, 0x2e, 0x3c, 0x2f, 0x62, 0x6f, 0x64, 0x79, 0x3e]);
+    const bytes = new Uint8Array(prefix.length + tail.length);
+    bytes.set(prefix, 0);
+    bytes.set(tail, prefix.length);
+    expect(decodeHtmlBytes(bytes, "text/html")).toContain("à.</body>");
+  });
+
+  it("decodes UTF-8 by default", () => {
+    const bytes = new TextEncoder().encode("perché è così");
+    expect(decodeHtmlBytes(bytes, "text/html; charset=utf-8")).toBe("perché è così");
   });
 });

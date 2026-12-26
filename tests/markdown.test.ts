@@ -114,3 +114,32 @@ describe("articleToMarkdown anchors and images", () => {
     expect(md).toContain("[uno][1]");
   });
 });
+
+describe("feed cards", () => {
+  it("drops thumbnail links with headline-length alt text", () => {
+    const md = articleToMarkdown({
+      title: "T",
+      html: `<p><a href="https://ex.com/n"><img src="https://ex.com/t.jpg" alt="${"Titolo lungo del thumbnail che ripete il titolo".repeat(2)}"><span>In evidenza</span></a> <a href="https://ex.com/n">Titolo notizia</a></p>`,
+      text: "In evidenza Titolo notizia",
+      links: [
+        { index: 1, text: "In evidenza", url: "https://ex.com/n" },
+        { index: 2, text: "Titolo notizia", url: "https://ex.com/n" },
+      ],
+      images: [],
+    });
+    expect(md).not.toContain("![");
+    expect(md).toContain("Titolo notizia");
+  });
+
+  it("keeps short-alt image links and drops decorative alt-empty images", () => {
+    const md = articleToMarkdown({
+      title: "T",
+      html: '<p><a href="https://ex.com/a"><img src="https://ex.com/a.png" alt="Fareed Khan"></a> <img src="https://ex.com/dec.jpg" alt=""></p>',
+      text: "x",
+      links: [{ index: 1, text: "Fareed Khan", url: "https://ex.com/a" }],
+      images: [],
+    });
+    expect(md).toContain("![Fareed Khan](https://ex.com/a.png)");
+    expect(md).not.toContain("dec.jpg");
+  });
+});

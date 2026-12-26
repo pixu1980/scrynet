@@ -33,7 +33,15 @@ function inline(node: Node, linkIndex: Map<string, number>): string {
 
   if (tag === "A") {
     const inner = children().trim();
-    const text = inner || (element.textContent ?? "").trim();
+    const visibleOnly = inner.replace(/!\[[^\]]*\]\([^)]+\)/g, "").trim();
+    if (inner.includes("![") && visibleOnly.length === 0) {
+      const altMatch = /!\[([^\]]*)\]/.exec(inner);
+      const alt = altMatch?.[1] ?? "";
+      // Image-only anchors with headline-length alt text are thumbnails of a
+      // link that follows as text: drop them instead of duplicating the title.
+      return alt.length > 60 ? "" : inner;
+    }
+    const text = visibleOnly.length > 0 ? visibleOnly : inner || (element.textContent ?? "").trim();
     if (text.length === 0) {
       return "";
     }
@@ -63,7 +71,7 @@ function inline(node: Node, linkIndex: Map<string, number>): string {
   if (tag === "IMG") {
     const alt = collapse(element.getAttribute("alt") ?? "");
     const src = element.getAttribute("src") ?? "";
-    if (src.length === 0 || /\.svg(?:[?#]|$)/i.test(src)) {
+    if (alt.length === 0 || src.length === 0 || /\.svg(?:[?#]|$)/i.test(src)) {
       return "";
     }
     return `![${alt}](${src})`;

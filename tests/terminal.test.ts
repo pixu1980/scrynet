@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   frameString,
+  nextFrame,
   supportsKittyKeyboard,
   syncFrame,
   terminalSize,
@@ -83,5 +84,12 @@ describe("terminal protocol helpers", () => {
     expect(supportsKittyKeyboard({ TERM: "xterm-kitty" })).toBe(true);
     expect(supportsKittyKeyboard({ TERM_PROGRAM: "WezTerm" })).toBe(true);
     expect(supportsKittyKeyboard({ TERM: "xterm-256color" })).toBe(false);
+  });
+});
+
+describe("nextFrame", () => {
+  it("skips identical repaints and accepts changed ones", () => {
+    expect(nextFrame("A", "A")).toEqual({ frame: "A", changed: false });
+    expect(nextFrame("A", "B")).toEqual({ frame: "B", changed: true });
   });
 });
