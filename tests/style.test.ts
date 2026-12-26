@@ -183,3 +183,18 @@ describe("selection rendering", () => {
     expect(out).toContain("\x1b[7mitem\x1b[27m");
   });
 });
+
+describe("raw markdown fallbacks", () => {
+  it("renders non-http markdown links as their visible text only", () => {
+    const out = renderLine("Vedi [Commenti](#cComments) e [altro](relative)", {
+      style: "text",
+      links: [],
+    });
+    expect(out).toBe("Vedi Commenti e altro");
+  });
+
+  it("renders leftover markdown images as placeholders", () => {
+    const out = renderLine("x ![Icona](https://ex.com/i.svg) y", { style: "text", links: [] });
+    expect(out).toBe("x [image: Icona] y");
+  });
+});

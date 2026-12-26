@@ -177,6 +177,10 @@ export function buildDocument(
   const emitImage = (image: PageImage): void => {
     sideState.current = null;
     const box = boxes?.get(image.url);
+    if (box !== undefined && box.rows <= 0) {
+      lines.push({ text: placeholderFor(image), style: "image", image: null });
+      return;
+    }
     if (box !== undefined) {
       const sideImage: SideImage = { image, cols: box.cols, rows: box.rows };
       lines.push({ text: "", style: "image", image, sideImage });
@@ -187,13 +191,21 @@ export function buildDocument(
     pushImage(lines, image, rowsOpt);
   };
 
+  const cleanFragment = (fragment: string): string => {
+    const trimmed = fragment.trim();
+    if (trimmed.length === 0 || /^[[\]()#\s]+$/.test(trimmed)) {
+      return "";
+    }
+    return trimmed;
+  };
+
   const emitInlineLine = (line: string, style: DocStyle): void => {
     let lastIndex = 0;
     let found = false;
     for (const match of line.matchAll(INLINE_IMAGE)) {
       found = true;
       const startIndex = match.index;
-      const before = line.slice(lastIndex, startIndex).trim();
+      const before = cleanFragment(line.slice(lastIndex, startIndex));
       if (before.length > 0) {
         emitText(before, style);
       }
@@ -206,7 +218,7 @@ export function buildDocument(
       emitText(line, style);
       return;
     }
-    const after = line.slice(lastIndex).trim();
+    const after = cleanFragment(line.slice(lastIndex));
     if (after.length > 0) {
       emitText(after, style);
     }

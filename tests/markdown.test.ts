@@ -75,3 +75,42 @@ describe("articleToMarkdown", () => {
     expect(out).toContain("[other](https://other.ex/x)");
   });
 });
+
+describe("articleToMarkdown anchors and images", () => {
+  it("drops fragment anchors to plain text and never leaks markdown syntax", () => {
+    const md = articleToMarkdown({
+      title: "T",
+      html: '<p><a href="#cComments">Commenti</a></p>',
+      text: "Commenti",
+      links: [],
+      images: [],
+    });
+    expect(md).toContain("Commenti");
+    expect(md).not.toContain("#cComments");
+    expect(md).not.toContain("](#");
+  });
+
+  it("strips svg images and keeps the visible text of fragment image links", () => {
+    const md = articleToMarkdown({
+      title: "T",
+      html: '<p><a href="#cComments"><img src="https://ex.com/icon-comments.svg" alt="Icona dei commenti"> Commenti</a></p>',
+      text: "Commenti",
+      links: [],
+      images: [],
+    });
+    expect(md).not.toContain(".svg");
+    expect(md).not.toContain("![");
+    expect(md).toContain("Commenti");
+  });
+
+  it("keeps http anchors clickable as reference or inline links", () => {
+    const md = articleToMarkdown({
+      title: "T",
+      html: '<p><a href="https://ex.com/a">uno</a></p>',
+      text: "uno",
+      links: [{ index: 1, text: "uno", url: "https://ex.com/a" }],
+      images: [],
+    });
+    expect(md).toContain("[uno][1]");
+  });
+});

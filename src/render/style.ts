@@ -170,6 +170,21 @@ function tokenize(body: string, linksByIndex: Map<number, PageLink>): Token[] {
         continue;
       }
     }
+    const plainLink = /^\[([^\]]+)\]\(([^\s)]+)\)/.exec(rest);
+    if (plainLink !== null) {
+      flush();
+      tokens.push(token(plainLink[1] ?? "", "", "", null, null));
+      index += plainLink[0].length;
+      continue;
+    }
+    const rawImage = /^!\[([^\]]*)\]\([^)]+\)/.exec(rest);
+    if (rawImage !== null) {
+      flush();
+      const alt = rawImage[1] ?? "";
+      tokens.push(token(alt.length > 0 ? `[image: ${alt}]` : "[image]", "", "", null, null));
+      index += rawImage[0].length;
+      continue;
+    }
     const bold = /^\*\*([^*]+)\*\*/.exec(rest);
     if (bold !== null) {
       flush();

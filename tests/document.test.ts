@@ -195,3 +195,24 @@ describe("side image layout", () => {
     expect(after.some((line) => !line.text.startsWith(" ".repeat(8)))).toBe(true);
   });
 });
+
+describe("degraded images and bracket remnants", () => {
+  it("collapses zero-row image boxes into a single placeholder line", () => {
+    const images = [{ index: 1, alt: "Icona", url: "https://ex.com/i.svg" }];
+    const boxes = new Map([["https://ex.com/i.svg", { cols: 0, rows: 0 }]]);
+    const doc = buildDocument("![Icona](https://ex.com/i.svg)\n\nDopo", 80, images, {
+      imageBoxes: boxes,
+    });
+    expect(doc.map((line) => line.text)).toEqual(["[image: Icona]", "", "Dopo"]);
+  });
+
+  it("drops bracket-only fragments around inline images", () => {
+    const images = [{ index: 1, alt: "pic", url: "https://ex.com/i.png" }];
+    const boxes = new Map([["https://ex.com/i.png", { cols: 4, rows: 2 }]]);
+    const doc = buildDocument("[ ![pic](https://ex.com/i.png) ] Commenti", 80, images, {
+      imageBoxes: boxes,
+    });
+    expect(doc.some((line) => line.text.trim() === "[")).toBe(false);
+    expect(doc.some((line) => line.text.includes("Commenti"))).toBe(true);
+  });
+});

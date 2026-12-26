@@ -32,13 +32,21 @@ function inline(node: Node, linkIndex: Map<string, number>): string {
       .join("");
 
   if (tag === "A") {
-    const text = children().trim() || (element.textContent ?? "").trim();
+    const inner = children().trim();
+    const text = inner || (element.textContent ?? "").trim();
+    if (text.length === 0) {
+      return "";
+    }
     const href = element.getAttribute("href") ?? "";
     const index = linkIndex.get(href);
     if (index !== undefined) {
       return `[${text}][${index}]`;
     }
-    return href.length > 0 ? `[${text}](${href})` : text;
+    if (/^https?:\/\//i.test(href)) {
+      return `[${text}](${href})`;
+    }
+    // Fragment/relative/mailto anchors: keep the visible text, never raw markdown.
+    return text;
   }
   if (tag === "STRONG" || tag === "B") {
     return `**${children().trim()}**`;
@@ -55,7 +63,10 @@ function inline(node: Node, linkIndex: Map<string, number>): string {
   if (tag === "IMG") {
     const alt = collapse(element.getAttribute("alt") ?? "");
     const src = element.getAttribute("src") ?? "";
-    return src.length > 0 ? `![${alt}](${src})` : "";
+    if (src.length === 0 || /\.svg(?:[?#]|$)/i.test(src)) {
+      return "";
+    }
+    return `![${alt}](${src})`;
   }
   return children();
 }

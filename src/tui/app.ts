@@ -1399,7 +1399,18 @@ export class App {
       try {
         const bytes = await this.fetchImageImpl(url, this.config);
         this.imageBytes.set(url, bytes);
-        const size = measureImage(bytes);
+        let size: { width: number; height: number } | null = null;
+        try {
+          size = measureImage(bytes);
+        } catch {
+          size = null;
+        }
+        if (size === null || (size.width <= 48 && size.height <= 48)) {
+          this.imageBoxes.set(url, { cols: 0, rows: 0 });
+          boxesAdded = true;
+          this.imageEscapes.set(url, null);
+          continue;
+        }
         const fit = fitImageToCells(size.width, size.height, this.sideImageMaxCols(), IMAGE_ROWS);
         this.imageBoxes.set(url, fit);
         boxesAdded = true;
@@ -1408,6 +1419,8 @@ export class App {
         this.imageEscapes.set(url, wrapped);
       } catch {
         this.imageEscapes.set(url, null);
+        this.imageBoxes.set(url, { cols: 0, rows: 0 });
+        boxesAdded = true;
       }
     }
     if (boxesAdded && this.tab.markdown.length > 0) {

@@ -6,8 +6,20 @@ import { defaultConfig } from "../src/config/config.js";
 import type { ExtractedPage } from "../src/extract/readability.js";
 import type { LoadedPage } from "../src/fetch/pipeline.js";
 import type { ImageProtocol } from "../src/render/images.js";
+import { encodePng } from "../src/render/images.js";
 import { loadBookmarks, loadHistory } from "../src/state/state.js";
 import { App } from "../src/tui/app.js";
+
+function testPng(width = 64, height = 64): Uint8Array {
+  const rgba = new Uint8Array(width * height * 4);
+  for (let i = 0; i < width * height; i += 1) {
+    rgba[i * 4] = 220;
+    rgba[i * 4 + 1] = 40;
+    rgba[i * 4 + 2] = 40;
+    rgba[i * 4 + 3] = 255;
+  }
+  return encodePng(rgba, width, height);
+}
 
 function article(overrides: Partial<ExtractedPage> = {}): ExtractedPage {
   return {
@@ -313,9 +325,6 @@ describe("App navigation and rendering", () => {
 });
 
 describe("App images", () => {
-  const PNG_B64 =
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
-
   function imageApp(
     protocol: ImageProtocol,
     fetchImageImpl?: (url: string) => Promise<Uint8Array>,
@@ -339,7 +348,7 @@ describe("App images", () => {
   }
 
   it("loads visible images into escapes when a protocol is available", async () => {
-    const app = imageApp("kitty", async () => new Uint8Array(Buffer.from(PNG_B64, "base64"))).app;
+    const app = imageApp("kitty", async () => testPng()).app;
     await app.openUrl("https://ex.com/a");
     const before = app.render();
     const placeholder = before.find((row) => row.text.includes("[image: pic]"));
@@ -379,7 +388,7 @@ describe("App images", () => {
         }),
         usedHeadless: false,
       }),
-      fetchImageImpl: async () => new Uint8Array(Buffer.from(PNG_B64, "base64")),
+      fetchImageImpl: async () => testPng(),
     }).app;
     await app.openUrl("https://ex.com/a");
     const imageDoc = app.activeTab.doc.findIndex((line) => line.style === "image");
@@ -575,9 +584,6 @@ describe("App text selection", () => {
 });
 
 describe("App image zoom modal", () => {
-  const PNG_B64 =
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
-
   function modalApp(protocol: ImageProtocol = "kitty") {
     const { app } = makeApp({
       protocol,
@@ -593,7 +599,7 @@ describe("App image zoom modal", () => {
         }),
         usedHeadless: false,
       }),
-      fetchImageImpl: async () => new Uint8Array(Buffer.from(PNG_B64, "base64")),
+      fetchImageImpl: async () => testPng(),
     });
     return app;
   }
@@ -901,5 +907,56 @@ describe("App clipboard shortcuts and universal selection", () => {
     app.handleKeys("\x1b[<0;3;1M\x1b[<32;10;1M\x1b[<0;10;1m");
     expect(clipboard).toHaveBeenCalled();
     expect(app.mode).toBe("image"); // drag keeps the modal open
+  });
+});
+
+describe("App broken image handling", () => {
+  it("collapses unsupported or tiny images to one placeholder line without gaps", async () => {
+    const { app } = makeApp({
+      protocol: "kitty",
+      width: 80,
+      height: 20,
+      loadPageImpl: async (url) => ({
+        url,
+        article: article({
+          html: '<p><img src="https://ex.com/icon.webp" alt="Icona"></p><p>Dopo</p>',
+          text: "Dopo",
+          images: [{ index: 1, alt: "Icona", url: "https://ex.com/icon.webp" }],
+          links: [],
+        }),
+        usedHeadless: false,
+      }),
+      fetchImageImpl: async () => new TextEncoder().encode("<svg></svg>"),
+    });
+    await app.openUrl("https://ex.com/a");
+    await app.loadVisibleImages();
+    const doc = app.activeTab.doc;
+    const imageLine = doc.find((line) => line.text === "[image: Icona]");
+    expect(imageLine).toBeDefined();
+    const after = doc.find((line) => line.text.includes("Dopo"));
+    expect(after?.text).toBe("Dopo");
+    expect(doc.filter((line) => line.text === "").length).toBeLessThanOrEqual(2);
+  });
+
+  it("renders fragment anchors and comment links as plain text", async () => {
+    const { app } = makeApp({
+      loadPageImpl: async (url) => ({
+        url,
+        article: article({
+          html: '<p>Testo <a href="#cComments">Commenti</a></p>',
+          text: "Testo Commenti",
+          links: [],
+        }),
+        usedHeadless: false,
+      }),
+    });
+    await app.openUrl("https://ex.com/a");
+    const rendered = app
+      .render()
+      .map((row) => row.text)
+      .join("\n");
+    expect(rendered).toContain("Commenti");
+    expect(rendered).not.toContain("#cComments");
+    expect(rendered).not.toContain("](#");
   });
 });

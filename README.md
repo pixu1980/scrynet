@@ -75,7 +75,10 @@ Requires Node 22+ and an interactive terminal (TTY) for browsing.
    sections and Medium boilerplate lines (member-only label, read time,
    "Read this story for free", "Press enter or click to view image") are
    filtered from the TUI view while `--export` keeps the full markdown with
-   its Links section. Clicking a link with the mouse navigates inside tweb
+   its Links section. Anchors with fragment/relative targets render as plain
+   visible text (never raw markdown), SVG and icon-size images (≤48 px) or
+   undecodable images collapse to a single `[image: alt]` line with no
+   reserved rows, and bracket-only fragments around inline images are dropped. Clicking a link with the mouse navigates inside tweb
    (SGR mouse tracking, released on exit); in terminals that activate OSC 8
    hyperlinks the URL also opens in the system browser. Inline images (also
    inside paragraphs; a linked image counts as one image) reserve 8 rows when
