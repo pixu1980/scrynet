@@ -32,12 +32,12 @@ describe("renderLine", () => {
     expect(ordered).toContain("\x1b[2m1. \x1b[22mordered item");
   });
 
-  it("wraps reference links in OSC 8 with underline and a dim reference number", () => {
+  it("wraps reference links in OSC 8 with underline and hides the reference number", () => {
     const out = renderLine("see [next][1] now", { style: "text", links });
     expect(out).toContain("\x1b]8;;https://ex.com/next\x1b\\");
     expect(out).toContain("\x1b]8;;\x1b\\");
     expect(out).toContain("\x1b[4mnext\x1b[24m");
-    expect(out).toContain("[1]");
+    expect(out).not.toContain("[1]");
     expect(out).toContain("see ");
     expect(out).toContain(" now");
   });
@@ -121,7 +121,7 @@ describe("renderLineWithHits", () => {
 
   it("returns link hit columns covering visible link text and its reference number", () => {
     const out = renderLineWithHits("see [next][1] now", { style: "text", links });
-    expect(out.hits).toEqual([{ start: 4, end: 11, url: "https://ex.com/next", index: 1 }]);
+    expect(out.hits).toEqual([{ start: 4, end: 8, url: "https://ex.com/next", index: 1 }]);
     expect(out.text).toContain("\x1b]8;;https://ex.com/next\x1b\\");
   });
 
@@ -132,7 +132,7 @@ describe("renderLineWithHits", () => {
     });
     expect(quote.hits).toEqual([{ start: 5, end: 10, url: "https://inline.ex/x", index: null }]);
     const bullet = renderLineWithHits("- [next][1]", { style: "list", links });
-    expect(bullet.hits).toEqual([{ start: 2, end: 9, url: "https://ex.com/next", index: 1 }]);
+    expect(bullet.hits).toEqual([{ start: 2, end: 6, url: "https://ex.com/next", index: 1 }]);
   });
 
   it("accounts for heading prefix removal when computing hits", () => {
@@ -147,7 +147,7 @@ describe("visibleText", () => {
     expect(visibleText("> Quoted words", "quote", [])).toBe("│ Quoted words");
     expect(visibleText("- item one", "list", [])).toBe("• item one");
     expect(visibleText("A **bold** and *italic* word", "text", [])).toBe("A bold and italic word");
-    expect(visibleText("see [next][1] now", "text", links)).toBe("see next[1] now");
+    expect(visibleText("see [next][1] now", "text", links)).toBe("see next now");
     expect(visibleText("[there](https://inline.ex/x)", "text", [])).toBe("there");
     expect(visibleText("", "text", [])).toBe("");
   });
@@ -167,11 +167,10 @@ describe("selection rendering", () => {
     const out = renderLine("see [next][1]", {
       style: "text",
       links,
-      selection: { start: 4, end: 11 },
+      selection: { start: 4, end: 8 },
     });
     expect(out).toContain("\x1b]8;;https://ex.com/next\x1b\\");
     expect(out).toContain("\x1b[7mnext\x1b[27m");
-    expect(out).toContain("\x1b[7m[1]\x1b[27m");
   });
 
   it("counts prefix columns for selection on quotes and bullets", () => {

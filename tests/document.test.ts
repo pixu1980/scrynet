@@ -293,3 +293,39 @@ describe("css-tricks style feed rendering", () => {
     expect(text).toContain("Real item");
   });
 });
+
+describe("inline-aware wrapping", () => {
+  it("keeps long links balanced across wrapped lines without leaking brackets", () => {
+    const links = [
+      { index: 1, text: "Crittografia post-quantistica", url: "https://ex.com/crypto" },
+    ];
+    const md = "[Crittografia post-quantistica: l'IA accelera le analisi][1]";
+    const doc = buildDocument(md, 20, [], { imageRows: 0 });
+    expect(doc.length).toBeGreaterThan(1);
+    for (const line of doc) {
+      const rendered = renderLine(line.text, { style: line.style, links });
+      const visible = rendered
+        .replaceAll("\x1b", "")
+        .replace(/\]8;;.*?\\/g, "")
+        .replace(/\[[0-9;]*m/g, "");
+      expect(visible).not.toContain("[");
+      expect(visible).not.toContain("]");
+      expect(visible.length).toBeLessThanOrEqual(20);
+    }
+  });
+
+  it("wraps feed cards as one hanging-indented bullet list", () => {
+    const images: never[] = [];
+    const md = "- 26 DIC · Telefonia · Titolo lungo della notizia che va a capo sul terminale";
+    const doc = buildDocument(md, 30, images, { imageRows: 0 });
+    expect(doc.length).toBeGreaterThan(1);
+    expect(doc[0]?.text.startsWith("- ")).toBe(true);
+    expect(doc[1]?.text.startsWith("  ")).toBe(true);
+    const strip = (text: string) => text.replaceAll("\x1b", "").replace(/\[[0-9;]*m/g, "");
+    const rendered = doc.map((line) =>
+      strip(renderLine(line.text, { style: line.style, links: [] })),
+    );
+    expect(rendered[0]).toContain("• 26 DIC · Telefonia · Titolo");
+    expect(rendered[1]?.trimStart()).not.toContain("•");
+  });
+});

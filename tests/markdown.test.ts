@@ -158,3 +158,27 @@ describe("feed metadata and time elements", () => {
     expect(md).toContain("### Post title");
   });
 });
+
+describe("compact feed list items", () => {
+  it("joins metadata and link children on one bullet line", () => {
+    const md = articleToMarkdown({
+      title: "T",
+      html: '<ul><li><time>Article on Nov 18, 2026</time><span>Telefonia</span><a href="https://ex.com/n">Titolo notizia</a></li></ul>',
+      text: "Nov 18, 2026 Telefonia Titolo notizia",
+      links: [{ index: 1, text: "Titolo notizia", url: "https://ex.com/n" }],
+      images: [],
+    });
+    expect(md).toContain("- Nov 18, 2026 · Telefonia · [Titolo notizia][1]");
+  });
+
+  it("keeps inline prose and emphasis glued naturally inside list items", () => {
+    const md = articleToMarkdown({
+      title: "T",
+      html: "<ul><li>Testo con <strong>grassetto</strong> normale</li></ul>",
+      text: "Testo con grassetto normale",
+      links: [],
+      images: [],
+    });
+    expect(md).toContain("- Testo con **grassetto** normale");
+  });
+});

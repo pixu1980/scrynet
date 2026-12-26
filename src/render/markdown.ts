@@ -89,27 +89,62 @@ function inline(node: Node, linkIndex: Map<string, number>): string {
 
 function listItem(node: Node, marker: string, linkIndex: Map<string, number>, depth: number) {
   const element = node as Element;
-  const parts: string[] = [];
-  let first = true;
+  const inlinePieces: Array<{ readonly raw: string; readonly element: boolean }> = [];
+  const blocksOut: string[] = [];
   for (const child of Array.from(element.childNodes)) {
-    if (child.nodeType === 1 && ["UL", "OL"].includes((child as Element).tagName.toUpperCase())) {
-      parts.push(blocks(child, linkIndex, depth + 1));
+    const childElement = child.nodeType === 1 ? (child as Element) : null;
+    const childTag = childElement === null ? "" : childElement.tagName.toUpperCase();
+    if (childElement !== null && ["UL", "OL"].includes(childTag)) {
+      blocksOut.push(blocks(child, linkIndex, depth + 1));
       continue;
     }
-    const text = inline(child, linkIndex).trim();
+    if (
+      childElement !== null &&
+      ["P", "DIV", "PRE", "BLOCKQUOTE", "TABLE", "FIGURE"].includes(childTag)
+    ) {
+      blocksOut.push(block(child, linkIndex, depth));
+      continue;
+    }
+    const raw = inline(child, linkIndex).replace(/\s+/g, " ");
+    if (raw.trim().length === 0) {
+      continue;
+    }
+    inlinePieces.push({ raw, element: childElement !== null });
+  }
+  let inlineText = "";
+  let previousWasElement = false;
+  let previousRaw = "";
+  for (const piece of inlinePieces) {
+    const text = piece.raw.trim();
     if (text.length === 0) {
       continue;
     }
-    parts.push(first ? `${marker}${text}` : text);
-    first = false;
+    if (inlineText.length === 0) {
+      inlineText = text;
+    } else if (previousWasElement && piece.element) {
+      inlineText = `${inlineText} · ${text}`;
+    } else if (previousRaw.endsWith(" ") || piece.raw.startsWith(" ")) {
+      inlineText = `${inlineText} ${text}`;
+    } else {
+      inlineText += text;
+    }
+    previousWasElement = piece.element;
+    previousRaw = piece.raw;
   }
   const indent = "  ".repeat(depth);
-  const body = parts
-    .join("\n")
-    .split("\n")
+  const lines: string[] = [];
+  if (inlineText.trim().length > 0) {
+    lines.push(`${marker}${inlineText}`);
+  }
+  if (inlineText.length > 0 && inlineText.trim().length === 0) {
+    lines.push(...blocksOut);
+  } else {
+    lines.push(...blocksOut);
+  }
+  return lines
+    .filter((line) => line.length > 0)
     .map((line) => `${indent}${line}`)
     .join("\n");
-  return body;
 }
 
 function listBlock(element: Element, linkIndex: Map<string, number>, depth: number): string {

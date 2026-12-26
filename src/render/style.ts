@@ -160,7 +160,6 @@ function tokenize(body: string, linksByIndex: Map<number, PageLink>): Token[] {
       if (href !== null) {
         flush();
         tokens.push(token(reference[1] ?? "", LINK_OPEN, LINK_CLOSE, href, linkNumber));
-        tokens.push(token(`[${reference[2]}]`, REF_OPEN, REF_CLOSE, href, linkNumber));
         index += reference[0].length;
         continue;
       }

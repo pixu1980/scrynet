@@ -112,7 +112,7 @@ describe("App navigation and rendering", () => {
     expect(rows.some((text) => text.includes("\x1b[1mbold\x1b[22m"))).toBe(true);
     expect(rows.some((text) => text.includes("\x1b]8;;https://ex.com/next\x1b\\"))).toBe(true);
     expect(rows.some((text) => text.includes("\x1b[4mnext\x1b[24m"))).toBe(true);
-    expect(rows.some((text) => text.includes("\x1b[2m[1]"))).toBe(true);
+    expect(rows.some((text) => text.includes("[1]"))).toBe(false);
   });
 
   it("normalizes bare hosts before loading", async () => {
@@ -507,18 +507,6 @@ describe("App mouse", () => {
     await app.openUrl("https://ex.com/a");
     app.handleKeys("\x1b[<66;11;11M\x1b[<67;11;11M");
     expect(app.activeTab.scroll).toBe(0);
-  });
-
-  it("clicks the reference number too", async () => {
-    const app = linkApp();
-    await app.openUrl("https://ex.com/a");
-    const rows = app.render();
-    const rowIndex = rows.findIndex((row) => row.text.includes("\x1b]8;;https://ex.com/next"));
-    // visible text is "next[1] page": [1] sits at columns 4..7
-    app.handleKeys(`\x1b[<0;7;${rowIndex + 1}M`);
-    app.handleKeys(`\x1b[<0;7;${rowIndex + 1}m`);
-    await app.settle();
-    expect(app.activeTab.url).toBe("https://ex.com/next");
   });
 });
 
