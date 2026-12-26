@@ -26,6 +26,7 @@ Requires Node 22+ and an interactive terminal (TTY) for browsing.
 | Key | Action |
 | --- | --- |
 | `o` / `Ctrl-L` / click URL bar | edit the current URL (prefilled, cursor at end) |
+| click `←` `→` `↻` on top bar | back / forward / reload (dimmed when unavailable) |
 | `/` | search in page (`Enter` confirm, `n`/`N` next/prev) |
 | `j` `k` `d` `u` `g` `G` | scroll line / page / top / bottom |
 | `b` `f` | back / forward |
@@ -64,8 +65,12 @@ Requires Node 22+ and an interactive terminal (TTY) for browsing.
 4. **Render** — HTML becomes markdown; the TUI renders it with ANSI styles
    (bold, italic, heading levels by color/underline, quotes with bar, bullets,
    code blocks, full-width rules), a 2-column left margin with lines capped at
-   88 columns, reverse-video address and status bars (status shows scroll
-   percent, search match counter and notices) and OSC 8 links. Link-list
+   88 columns, and OSC 8 links. Styling is theme-safe and monochrome: bold,
+   dim, italic, underline and inverse attributes only, no color codes, so it
+   inherits the terminal palette in light and dark themes. The top bar has
+   clickable `←` `→` `↻` buttons (dimmed when disabled) followed by URL and
+   title; the status bar shows scroll percent, search match counter and
+   notices. Link-list
    sections and Medium boilerplate lines (member-only label, read time,
    "Read this story for free", "Press enter or click to view image") are
    filtered from the TUI view while `--export` keeps the full markdown with

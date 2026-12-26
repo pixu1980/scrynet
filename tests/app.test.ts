@@ -75,7 +75,7 @@ describe("App navigation and rendering", () => {
     expect(app.activeTab.url).toBe("https://ex.com/a");
     const screen = app.render();
     expect(screen[0]?.text).toContain("https://ex.com/a");
-    expect(screen.some((row) => row.text.includes("\x1b[1;4;96mTest Page"))).toBe(true);
+    expect(screen.some((row) => row.text.includes("\x1b[1;4mTest Page"))).toBe(true);
   });
 
   it("renders markdown with ANSI styling and OSC 8 clickable links", async () => {
@@ -94,8 +94,8 @@ describe("App navigation and rendering", () => {
     const rows = app.render().map((row) => row.text);
     expect(rows.some((text) => text.includes("\x1b[1mbold\x1b[22m"))).toBe(true);
     expect(rows.some((text) => text.includes("\x1b]8;;https://ex.com/next\x1b\\"))).toBe(true);
-    expect(rows.some((text) => text.includes("\x1b[4;94mnext\x1b[24;39m"))).toBe(true);
-    expect(rows.some((text) => text.includes("\x1b[90m[1]"))).toBe(true);
+    expect(rows.some((text) => text.includes("\x1b[4mnext\x1b[24m"))).toBe(true);
+    expect(rows.some((text) => text.includes("\x1b[2m[1]"))).toBe(true);
   });
 
   it("normalizes bare hosts before loading", async () => {
@@ -121,8 +121,11 @@ describe("App navigation and rendering", () => {
     const heading = rows.slice(2).find((row) => row.text.includes("Test Page"));
     expect(heading?.text.startsWith("  ")).toBe(true);
     const status = rows[rows.length - 1];
-    expect(status?.text.startsWith("\x1b[7m")).toBe(true);
-    expect(rows[0]?.text.startsWith("\x1b[7m")).toBe(true);
+    expect(status?.text).toContain("100%");
+    expect(rows[0]?.text).toContain("←");
+    expect(rows[0]?.text).toContain("→");
+    expect(rows[0]?.text).toContain("↻");
+    expect(rows[0]?.text.startsWith("\x1b[7m")).toBe(false);
   });
 
   it("collects history and bookmarks in the XDG state dir", async () => {
@@ -412,7 +415,7 @@ describe("App mouse", () => {
     const app = linkApp();
     await app.openUrl("https://ex.com/a");
     app.render();
-    app.handleKeys("\x1b[<0;5;1M");
+    app.handleKeys("\x1b[<0;10;1M");
     expect(app.mode).toBe("address");
     expect(app.input).toBe("https://ex.com/a");
     app.handleKeys("\x7f" + "b"); // drop trailing "a", type "b" -> https://ex.com/b
@@ -550,7 +553,7 @@ describe("App text selection", () => {
     const { app, clipboard } = selectableApp();
     await app.openUrl("https://ex.com/a");
     app.render();
-    app.handleKeys("\x1b[<0;1;1M");
+    app.handleKeys("\x1b[<0;10;1M");
     expect(app.mode).toBe("address");
     app.handleKeys("\x1b");
     app.render();
@@ -700,5 +703,48 @@ describe("App usability shortcuts", () => {
     app.handleKeys("/content\r");
     const status = app.render().at(-1)?.text ?? "";
     expect(status).toContain("match 1/");
+  });
+});
+
+describe("App top bar navigation buttons", () => {
+  it("clicks back, forward and reload glyphs on the top bar", async () => {
+    const loads: string[] = [];
+    const { app } = makeApp({
+      loadPageImpl: async (url) => {
+        loads.push(url);
+        return { url, article: article({ title: `T ${url}` }), usedHeadless: false };
+      },
+    });
+    await app.openUrl("https://ex.com/a");
+    await app.openUrl("https://ex.com/b");
+    expect(app.render()[0]?.text).toContain("←");
+    app.handleKeys("\x1b[<0;2;1M"); // back glyph at column 1
+    await app.settle();
+    expect(app.activeTab.url).toBe("https://ex.com/a");
+    app.handleKeys("\x1b[<0;4;1M"); // forward glyph at column 3
+    await app.settle();
+    expect(app.activeTab.url).toBe("https://ex.com/b");
+    const before = loads.length;
+    app.handleKeys("\x1b[<0;6;1M"); // reload glyph at column 5
+    await app.settle();
+    expect(loads.length).toBe(before + 1);
+    expect(app.activeTab.url).toBe("https://ex.com/b");
+  });
+
+  it("dims disabled navigation buttons and ignores their clicks", async () => {
+    const { app } = makeApp({
+      loadPageImpl: async (url) => ({
+        url,
+        article: article({ title: `T ${url}` }),
+        usedHeadless: false,
+      }),
+    });
+    await app.openUrl("https://ex.com/a");
+    expect(app.render()[0]?.text).toContain("\x1b[2m←\x1b[22m");
+    expect(app.render()[0]?.text).toContain("\x1b[2m→\x1b[22m");
+    app.handleKeys("\x1b[<0;2;1M");
+    app.handleKeys("\x1b[<0;4;1M");
+    await app.settle();
+    expect(app.activeTab.url).toBe("https://ex.com/a");
   });
 });

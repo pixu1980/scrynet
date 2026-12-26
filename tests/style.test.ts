@@ -15,28 +15,28 @@ describe("renderLine", () => {
     const h2 = renderLine("## Section title", { style: "heading", links: [] });
     expect(h2).not.toContain("#");
     expect(h2).toContain("Section title");
-    expect(h2).toContain("\x1b[1;36m");
+    expect(h2).toContain("\x1b[1mSection title");
     const h1 = renderLine("# Page title", { style: "heading", links: [] });
-    expect(h1).toContain("\x1b[1;4;96mPage title");
+    expect(h1).toContain("\x1b[1;4mPage title");
     const h3 = renderLine("### Small title", { style: "heading", links: [] });
-    expect(h3).toContain("\x1b[1mSmall title");
+    expect(h3).toContain("\x1b[1;2mSmall title");
   });
 
   it("renders quote markers and list bullets", () => {
     const quote = renderLine("> quoted words", { style: "quote", links: [] });
     expect(quote).toContain("│ quoted words");
-    expect(quote).toContain("\x1b[3;90m");
+    expect(quote).toContain("\x1b[3;2m");
     const bullet = renderLine("- first item", { style: "list", links: [] });
-    expect(bullet).toContain("\x1b[36m• \x1b[39mfirst item");
+    expect(bullet).toContain("\x1b[2m• \x1b[22mfirst item");
     const ordered = renderLine("1. ordered item", { style: "list", links: [] });
-    expect(ordered).toContain("\x1b[90m1. \x1b[39mordered item");
+    expect(ordered).toContain("\x1b[2m1. \x1b[22mordered item");
   });
 
   it("wraps reference links in OSC 8 with underline and a dim reference number", () => {
     const out = renderLine("see [next][1] now", { style: "text", links });
     expect(out).toContain("\x1b]8;;https://ex.com/next\x1b\\");
     expect(out).toContain("\x1b]8;;\x1b\\");
-    expect(out).toContain("\x1b[4;94mnext\x1b[24;39m");
+    expect(out).toContain("\x1b[4mnext\x1b[24m");
     expect(out).toContain("[1]");
     expect(out).toContain("see ");
     expect(out).toContain(" now");
@@ -45,7 +45,7 @@ describe("renderLine", () => {
   it("renders inline links with OSC 8 using the inline URL", () => {
     const out = renderLine("go [there](https://inline.ex/x)", { style: "text", links: [] });
     expect(out).toContain("\x1b]8;;https://inline.ex/x\x1b\\");
-    expect(out).toContain("\x1b[4;94mthere\x1b[24;39m");
+    expect(out).toContain("\x1b[4mthere\x1b[24m");
   });
 
   it("keeps unknown reference numbers as plain text", () => {
@@ -58,7 +58,7 @@ describe("renderLine", () => {
     const out = renderLine("A **bold** and *italic* and `code` word", { style: "text", links: [] });
     expect(out).toContain("\x1b[1mbold\x1b[22m");
     expect(out).toContain("\x1b[3mitalic\x1b[23m");
-    expect(out).toContain("\x1b[36mcode\x1b[39m");
+    expect(out).toContain("\x1b[2mcode\x1b[22m");
     expect(out).not.toContain("**");
     expect(out).not.toContain("`code`");
   });
@@ -107,9 +107,10 @@ describe("renderLine", () => {
     expect(evil).not.toContain("\x1b]8;;https://evil.ex");
   });
 
-  it("styles link-list and rule rows dimmed", () => {
-    expect(renderLine("[1] https://ex.com/next", { style: "links", links })).toContain("\x1b[90m");
-    expect(renderLine("---", { style: "rule", links: [] })).toContain("\x1b[90m");
+  it("styles link-list and rule rows dimmed with no color codes", () => {
+    expect(renderLine("[1] https://ex.com/next", { style: "links", links })).toContain("\x1b[2m");
+    expect(renderLine("---", { style: "rule", links: [] })).toContain("\x1b[2m");
+    expect(renderLine("---", { style: "rule", links: [] })).not.toMatch(/\[[0-9;]*3[0-7]m/);
   });
 });
 

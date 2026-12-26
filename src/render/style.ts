@@ -47,18 +47,18 @@ interface DraftHit {
 
 const BASE_SGR: Record<Exclude<DocStyle, "heading">, string> = {
   text: "",
-  code: "\x1b[32m",
-  quote: "\x1b[3;90m",
+  code: "\x1b[2m",
+  quote: "\x1b[3;2m",
   list: "",
-  image: "\x1b[33m",
-  rule: "\x1b[90m",
-  links: "\x1b[90m",
+  image: "\x1b[2m",
+  rule: "\x1b[2m",
+  links: "\x1b[2m",
 };
 
-const LINK_OPEN = "\x1b[4;94m";
-const LINK_CLOSE = "\x1b[24;39m";
-const REF_OPEN = "\x1b[90m";
-const REF_CLOSE = "\x1b[39m";
+const LINK_OPEN = "\x1b[4m";
+const LINK_CLOSE = "\x1b[24m";
+const REF_OPEN = "\x1b[2m";
+const REF_CLOSE = "\x1b[22m";
 const OSC8_CLOSE = "\x1b]8;;\x1b\\";
 
 function stripControl(value: string): string {
@@ -101,7 +101,7 @@ function prepare(text: string, style: DocStyle): Prepared {
     const match = /^(#{1,6})\s+/.exec(text);
     const level = match?.[1]?.length ?? 2;
     const body = match === null ? text : text.slice(match[0].length);
-    const base = level <= 1 ? "\x1b[1;4;96m" : level === 2 ? "\x1b[1;36m" : "\x1b[1m";
+    const base = level <= 1 ? "\x1b[1;4m" : level === 2 ? "\x1b[1m" : "\x1b[1;2m";
     return { base, prefix: null, body };
   }
   if (style === "quote") {
@@ -115,7 +115,7 @@ function prepare(text: string, style: DocStyle): Prepared {
     if (/^[-*+]\s/.test(text)) {
       return {
         base: "",
-        prefix: token("• ", "\x1b[36m", "\x1b[39m", null, null),
+        prefix: token("• ", REF_OPEN, REF_CLOSE, null, null),
         body: text.slice(2),
       };
     }
@@ -187,7 +187,7 @@ function tokenize(body: string, linksByIndex: Map<number, PageLink>): Token[] {
     const code = /^`([^`]+)`/.exec(rest);
     if (code !== null) {
       flush();
-      tokens.push(token(code[1] ?? "", "\x1b[36m", "\x1b[39m", null, null));
+      tokens.push(token(code[1] ?? "", REF_OPEN, REF_CLOSE, null, null));
       index += code[0].length;
       continue;
     }
