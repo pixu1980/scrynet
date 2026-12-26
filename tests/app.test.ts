@@ -415,7 +415,7 @@ describe("App mouse", () => {
     const app = linkApp();
     await app.openUrl("https://ex.com/a");
     app.render();
-    app.handleKeys("\x1b[<0;10;1M");
+    app.handleKeys("\x1b[<0;14;1M");
     expect(app.mode).toBe("address");
     expect(app.input).toBe("https://ex.com/a");
     app.handleKeys("\x7f" + "b"); // drop trailing "a", type "b" -> https://ex.com/b
@@ -553,7 +553,7 @@ describe("App text selection", () => {
     const { app, clipboard } = selectableApp();
     await app.openUrl("https://ex.com/a");
     app.render();
-    app.handleKeys("\x1b[<0;10;1M");
+    app.handleKeys("\x1b[<0;14;1M");
     expect(app.mode).toBe("address");
     app.handleKeys("\x1b");
     app.render();
@@ -721,11 +721,11 @@ describe("App top bar navigation buttons", () => {
     app.handleKeys("\x1b[<0;2;1M"); // back glyph at column 1
     await app.settle();
     expect(app.activeTab.url).toBe("https://ex.com/a");
-    app.handleKeys("\x1b[<0;4;1M"); // forward glyph at column 3
+    app.handleKeys("\x1b[<0;5;1M"); // forward button zone
     await app.settle();
     expect(app.activeTab.url).toBe("https://ex.com/b");
     const before = loads.length;
-    app.handleKeys("\x1b[<0;6;1M"); // reload glyph at column 5
+    app.handleKeys("\x1b[<0;9;1M"); // reload button zone
     await app.settle();
     expect(loads.length).toBe(before + 1);
     expect(app.activeTab.url).toBe("https://ex.com/b");
@@ -740,11 +740,66 @@ describe("App top bar navigation buttons", () => {
       }),
     });
     await app.openUrl("https://ex.com/a");
-    expect(app.render()[0]?.text).toContain("\x1b[2m←\x1b[22m");
-    expect(app.render()[0]?.text).toContain("\x1b[2m→\x1b[22m");
+    expect(app.render()[0]?.text).toContain("\x1b[2m ←  \x1b[22m");
+    expect(app.render()[0]?.text).toContain("\x1b[2m →  \x1b[22m");
     app.handleKeys("\x1b[<0;2;1M");
-    app.handleKeys("\x1b[<0;4;1M");
+    app.handleKeys("\x1b[<0;5;1M");
     await app.settle();
     expect(app.activeTab.url).toBe("https://ex.com/a");
+  });
+});
+
+describe("App top bar hit areas and URL double-click", () => {
+  it("accepts clicks across the full width of each button zone", async () => {
+    const { app } = makeApp({
+      loadPageImpl: async (url) => ({
+        url,
+        article: article({ title: `T ${url}` }),
+        usedHeadless: false,
+      }),
+    });
+    await app.openUrl("https://ex.com/a");
+    await app.openUrl("https://ex.com/b");
+    // column 0 (start of back zone) and column 3 (end of back zone) both go back
+    app.handleKeys("\x1b[<0;1;1M");
+    await app.settle();
+    expect(app.activeTab.url).toBe("https://ex.com/a");
+    app.handleKeys("\x1b[<0;5;1M"); // col 4 start of forward zone
+    await app.settle();
+    expect(app.activeTab.url).toBe("https://ex.com/b");
+    app.handleKeys("\x1b[<0;12;1M"); // col 11 end of reload zone
+    await app.settle();
+    expect(app.activeTab.url).toBe("https://ex.com/b");
+  });
+
+  it("double-clicking the URL bar selects all input and Backspace deletes it", async () => {
+    const { app } = makeApp();
+    await app.openUrl("https://ex.com/a");
+    app.render();
+    app.handleKeys("\x1b[<0;14;1M"); // first click on URL text
+    expect(app.mode).toBe("address");
+    expect(app.input).toBe("https://ex.com/a");
+    app.handleKeys("\x1b[<0;14;1M"); // second click within 500ms -> select all
+    expect(app.render()[0]?.text).toContain("\x1b[7mhttps://ex.com/a\x1b[27m");
+    app.handleKeys("\x7f");
+    expect(app.input).toBe("");
+    app.handleKeys("example.com");
+    app.handleKeys("\r");
+    await app.settle();
+    expect(app.activeTab.url).toBe("https://example.com/");
+  });
+
+  it("typing replaces a select-all selection and Delete clears it too", async () => {
+    const { app } = makeApp();
+    await app.openUrl("https://ex.com/a");
+    app.render();
+    app.handleKeys("\x1b[<0;14;1M\x1b[<0;14;1M");
+    app.handleKeys("x");
+    expect(app.input).toBe("x");
+    app.handleKeys("\x1b"); // cancel
+    app.render();
+    app.handleKeys("\x1b[<0;14;1M\x1b[<0;14;1M");
+    app.handleKeys("\x1b[3~");
+    expect(app.input).toBe("");
   });
 });

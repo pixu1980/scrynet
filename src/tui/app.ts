@@ -107,10 +107,11 @@ export interface AppOptions {
 
 const MARGIN = 2;
 const MAX_CONTENT_WIDTH = 88;
-const NAV_BACK_COL = 1;
-const NAV_FORWARD_COL = 3;
-const NAV_RELOAD_COL = 5;
-const NAV_URL_START = 8;
+const NAV_BUTTON_WIDTH = 4;
+const NAV_BACK_START = 0;
+const NAV_FORWARD_START = NAV_BACK_START + NAV_BUTTON_WIDTH;
+const NAV_RELOAD_START = NAV_FORWARD_START + NAV_BUTTON_WIDTH;
+const NAV_URL_START = NAV_RELOAD_START + NAV_BUTTON_WIDTH;
 
 const HELP_LINES = [
   "tweb help — press any key to close",
@@ -247,6 +248,8 @@ export class App {
   private readonly linkHits = new Map<number, readonly LinkHit[]>();
   private readonly imageHits = new Map<number, PageImage>();
   private modal: ModalState | null = null;
+  private addressSelectAll = false;
+  private lastUrlClick: { readonly time: number; readonly column: number } | null = null;
 
   constructor(options: AppOptions) {
     this.config = options.config;
@@ -537,23 +540,31 @@ export class App {
     if (key.name === "esc") {
       this.modeValue = "normal";
       this.inputValue = "";
+      this.addressSelectAll = false;
       return;
     }
     if (key.name === "enter") {
       const value = this.inputValue;
       this.inputValue = "";
+      this.addressSelectAll = false;
       this.modeValue = "normal";
       if (value.trim().length > 0) {
         this.enqueue(() => this.navigate(value, { push: true }));
       }
       return;
     }
-    if (key.name === "backspace") {
-      this.inputValue = this.inputValue.slice(0, -1);
+    if (key.name === "backspace" || key.name === "delete") {
+      if (this.addressSelectAll) {
+        this.inputValue = "";
+        this.addressSelectAll = false;
+      } else if (key.name === "backspace") {
+        this.inputValue = this.inputValue.slice(0, -1);
+      }
       return;
     }
     if (key.name === "char") {
-      this.inputValue += key.char;
+      this.inputValue = this.addressSelectAll ? key.char : `${this.inputValue}${key.char}`;
+      this.addressSelectAll = false;
     }
   }
 
@@ -619,6 +630,7 @@ export class App {
       if (char === "o") {
         this.modeValue = "address";
         this.inputValue = "";
+        this.addressSelectAll = false;
         return;
       }
       if (char === "/") {
@@ -755,6 +767,7 @@ export class App {
     }
     if (key.name === "ctrl-l") {
       this.selection = null;
+      this.addressSelectAll = false;
       this.modeValue = "address";
       this.inputValue = this.tab.url;
       return;
@@ -858,17 +871,36 @@ export class App {
     this.message = `Copied ${text.length} chars`;
   }
 
+  private handleUrlBarClick(column: number): void {
+    const now = this.now();
+    const last = this.lastUrlClick;
+    if (
+      last !== null &&
+      this.modeValue === "address" &&
+      now - last.time <= 500 &&
+      Math.abs(column - last.column) <= 2
+    ) {
+      this.addressSelectAll = true;
+      this.lastUrlClick = null;
+      return;
+    }
+    this.modeValue = "address";
+    this.inputValue = this.tab.url;
+    this.addressSelectAll = false;
+    this.lastUrlClick = { time: now, column };
+  }
+
   private handleMousePress(row: number, column: number): void {
     if (row === 0) {
-      if (column === NAV_BACK_COL) {
+      if (column >= NAV_BACK_START && column < NAV_BACK_START + NAV_BUTTON_WIDTH) {
         this.enqueue(() => this.goHistory(-1));
         return;
       }
-      if (column === NAV_FORWARD_COL) {
+      if (column >= NAV_FORWARD_START && column < NAV_FORWARD_START + NAV_BUTTON_WIDTH) {
         this.enqueue(() => this.goHistory(1));
         return;
       }
-      if (column === NAV_RELOAD_COL) {
+      if (column >= NAV_RELOAD_START && column < NAV_RELOAD_START + NAV_BUTTON_WIDTH) {
         const url = this.tab.url;
         if (url.length > 0) {
           this.enqueue(() => this.navigate(url, { push: false }));
@@ -876,8 +908,7 @@ export class App {
         return;
       }
       if (column >= NAV_URL_START) {
-        this.modeValue = "address";
-        this.inputValue = this.tab.url;
+        this.handleUrlBarClick(column);
       }
       return;
     }
@@ -1155,14 +1186,15 @@ export class App {
   private addressRow(tab: Tab): string {
     const canBack = tab.historyIndex > 0;
     const canForward = tab.historyIndex >= 0 && tab.historyIndex < tab.history.length - 1;
-    const back = canBack ? "←" : "\x1b[2m←\x1b[22m";
-    const forward = canForward ? "→" : "\x1b[2m→\x1b[22m";
-    const reload = tab.url.length > 0 ? "↻" : "\x1b[2m↻\x1b[22m";
-    const prefix = ` ${back} ${forward} ${reload}  `;
+    const back = canBack ? " ←  " : "\x1b[2m ←  \x1b[22m";
+    const forward = canForward ? " →  " : "\x1b[2m →  \x1b[22m";
+    const reload = tab.url.length > 0 ? " ↻  " : "\x1b[2m ↻  \x1b[22m";
+    const prefix = `${back}${forward}${reload}`;
     const counter = `[${this.activeTabIndex + 1}/${this.tabList.length}]`;
     let rest: string;
     if (this.modeValue === "address") {
-      rest = `> ${this.inputValue}█  ${counter}`;
+      const shown = this.addressSelectAll ? `\x1b[7m${this.inputValue}\x1b[27m` : this.inputValue;
+      rest = `> ${shown}█  ${counter}`;
     } else {
       const label = tab.url.length > 0 ? tab.url : "about:blank";
       const url = this.modeValue === "normal" ? `\x1b[1m${label}\x1b[22m` : label;

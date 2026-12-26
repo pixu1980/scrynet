@@ -12,6 +12,7 @@ export type KeyName =
   | "page-down"
   | "home"
   | "end"
+  | "delete"
   | "ctrl-c"
   | "ctrl-d"
   | "ctrl-t"
@@ -42,6 +43,7 @@ const CSI_KEYS: Record<string, KeyName> = {
   "6": "page-down",
   "1": "home",
   "4": "end",
+  "3": "delete",
 };
 
 const CONTROL_KEYS: Record<string, KeyName> = {

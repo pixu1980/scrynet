@@ -25,8 +25,8 @@ Requires Node 22+ and an interactive terminal (TTY) for browsing.
 
 | Key | Action |
 | --- | --- |
-| `o` / `Ctrl-L` / click URL bar | edit the current URL (prefilled, cursor at end) |
-| click `←` `→` `↻` on top bar | back / forward / reload (dimmed when unavailable) |
+| `o` / `Ctrl-L` / click URL bar | edit the current URL (prefilled, cursor at end); double-click the URL text to select all, then Backspace/Delete clears it or typing replaces it |
+| click `←` `→` `↻` on top bar | back / forward / reload; each button owns a 4-column hit cell (dimmed and inert when unavailable) |
 | `/` | search in page (`Enter` confirm, `n`/`N` next/prev) |
 | `j` `k` `d` `u` `g` `G` | scroll line / page / top / bottom |
 | `b` `f` | back / forward |

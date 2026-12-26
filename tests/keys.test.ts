@@ -37,6 +37,7 @@ describe("parseKeys", () => {
     expect(parseKeys("\x1b[H")).toEqual([{ name: "home" }]);
     expect(parseKeys("\x1b[F")).toEqual([{ name: "end" }]);
     expect(parseKeys("\x1b[Z")).toEqual([{ name: "shift-tab" }]);
+    expect(parseKeys("\x1b[3~")).toEqual([{ name: "delete" }]);
   });
 
   it("maps SS3 arrow sequences and modified arrows", () => {
