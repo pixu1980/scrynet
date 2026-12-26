@@ -469,6 +469,8 @@ export class App {
   private marqueeKey = "";
   private hoveredTabIndex: number | null = null;
   private hoveredClose = false;
+  private hoveredPlus = false;
+  private plusCell: { readonly start: number; readonly end: number } | null = null;
   private readonly imageBoxes = new Map<string, ImageBox>();
   private modal: ModalState | null = null;
   private addressSelectAll = false;
@@ -1417,6 +1419,7 @@ export class App {
   private handleHover(row: number, column: number): void {
     let hovered: number | null = null;
     let onClose = false;
+    let onPlus = false;
     if (row === 1 && (this.modeValue === "normal" || this.modeValue === "address")) {
       const cell = this.tabCells.find(
         (candidate) => column >= candidate.start && column < candidate.end,
@@ -1424,11 +1427,22 @@ export class App {
       if (cell !== undefined) {
         hovered = cell.index;
         onClose = column >= cell.end - 2;
+      } else if (
+        this.plusCell !== null &&
+        column >= this.plusCell.start &&
+        column < this.plusCell.end
+      ) {
+        onPlus = true;
       }
     }
-    if (hovered !== this.hoveredTabIndex || onClose !== this.hoveredClose) {
+    if (
+      hovered !== this.hoveredTabIndex ||
+      onClose !== this.hoveredClose ||
+      onPlus !== this.hoveredPlus
+    ) {
       this.hoveredTabIndex = hovered;
       this.hoveredClose = onClose;
+      this.hoveredPlus = onPlus;
     }
   }
 
@@ -1490,6 +1504,10 @@ export class App {
         } else {
           this.activateTab(cell.index);
         }
+        return;
+      }
+      if (this.plusCell !== null && column >= this.plusCell.start && column < this.plusCell.end) {
+        this.newTab();
       }
       return;
     }
@@ -1810,21 +1828,24 @@ export class App {
   private renderTabBar(): string {
     const count = this.tabList.length;
     this.tabCells = [];
+    this.plusCell = null;
     if (count === 0) {
-      return `\x1b[2m${"─".repeat(this.width)}\x1b[22m`;
+      return "";
     }
+    const PLUS_WIDTH = 5;
     const separator = 1;
+    const tabsArea = Math.max(6, this.width - PLUS_WIDTH - 1);
     let cellWidth = Math.min(
       TAB_MAX_WIDTH,
-      Math.max(12, Math.floor((this.width - (count - 1) * separator) / count) - 1),
+      Math.max(12, Math.floor((tabsArea - (count - 1) * separator) / count) - 1),
     );
     const inner = Math.max(4, cellWidth - TAB_PAD * 2);
     cellWidth = inner + TAB_PAD * 2;
     const total = count * cellWidth + (count - 1) * separator;
     let first = 0;
     let visibleCount = count;
-    if (total > this.width) {
-      visibleCount = Math.max(1, Math.floor((this.width + separator) / (cellWidth + separator)));
+    if (total > tabsArea) {
+      visibleCount = Math.max(1, Math.floor((tabsArea + separator) / (cellWidth + separator)));
       first = Math.max(
         0,
         Math.min(this.activeTabIndex - Math.floor(visibleCount / 2), count - visibleCount),
@@ -1861,8 +1882,13 @@ export class App {
       parts.push(active ? `\x1b[7m${padded}\x1b[27m` : `\x1b[2m${padded}\x1b[22m`);
       col += cellWidth;
     }
-    if (col < this.width) {
-      parts.push(`\x1b[2m${"─".repeat(this.width - col)}\x1b[22m`);
+    if (col + separator + PLUS_WIDTH <= this.width) {
+      parts.push("\x1b[2m│\x1b[22m");
+      col += separator;
+      this.plusCell = { start: col, end: col + PLUS_WIDTH };
+      const plusBody = "  +  ";
+      parts.push(this.hoveredPlus ? `\x1b[7m${plusBody}\x1b[27m` : `\x1b[2m${plusBody}\x1b[22m`);
+      col += PLUS_WIDTH;
     }
     return ansiTruncate(parts.join(""), this.width);
   }

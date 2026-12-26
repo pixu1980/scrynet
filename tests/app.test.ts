@@ -1413,3 +1413,22 @@ describe("App session restore and hover close", () => {
     expect(app.tickMarquee(50)).toBe(true); // 350ms crosses one step
   });
 });
+
+describe("App tab strip plus button", () => {
+  const strip = (text: string) => text.replaceAll("\x1b", "").replace(/\[[0-9;]*m/g, "");
+
+  it("shows a clickable + button and no duplicate horizontal line on the tab row", async () => {
+    const { app } = makeApp({ width: 80, height: 20 });
+    await app.openUrl("https://ex.com/a");
+    const row = app.render()[1]?.text ?? "";
+    const plain = strip(row);
+    expect(plain).toContain("+");
+    expect(plain).not.toContain("─");
+    const plusX = plain.indexOf("+") + 1;
+    app.handleKeys(`\x1b[<35;${plusX};2M`); // hover +
+    expect(app.render()[1]?.text).toContain("\x1b[7m  +  \x1b[27m");
+    app.handleKeys(`\x1b[<0;${plusX};2M\x1b[<0;${plusX};2m`);
+    expect(app.tabs).toHaveLength(2);
+    expect(app.mode).toBe("address");
+  });
+});
