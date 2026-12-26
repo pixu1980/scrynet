@@ -197,3 +197,16 @@ describe("raw markdown fallbacks", () => {
     expect(out).toBe("x [image: Icona] y");
   });
 });
+
+describe("literal asterisks in the tokenizer", () => {
+  it("keeps multiplication and trailing asterisks visible", () => {
+    expect(renderLine("2 * 3 = 6", { style: "text", links: [] })).toBe("2 * 3 = 6");
+    expect(renderLine("5*3=15", { style: "text", links: [] })).toBe("5*3=15");
+    expect(renderLine("field*", { style: "text", links: [] })).toBe("field*");
+  });
+
+  it("still styles matched emphasis around literal-looking text", () => {
+    const out = renderLine("**a * b**", { style: "text", links: [] });
+    expect(out).toContain("\x1b[1ma * b\x1b[22m");
+  });
+});

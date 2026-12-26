@@ -122,24 +122,85 @@ interface InlineAtom {
   readonly visibleLength: number;
 }
 
-function applyStarRunDoc(
-  count: number,
-  strong: boolean,
-  em: boolean,
-): { strong: boolean; em: boolean } {
-  if (count >= 3) {
-    if (!strong && !em) {
-      return { strong: true, em: true };
+function hasLaterStarRun(text: string, count: number): boolean {
+  let index = 0;
+  while (index < text.length) {
+    if (text[index] === "*") {
+      let run = 0;
+      while (text[index + run] === "*") {
+        run += 1;
+      }
+      if (run === count) {
+        return true;
+      }
+      index += run;
+      continue;
     }
-    if (strong && em) {
-      return { strong: false, em: false };
+    index += 1;
+  }
+  return false;
+}
+
+interface StarAction {
+  readonly kind: "open" | "close" | "literal";
+  readonly strong: boolean;
+  readonly em: boolean;
+  readonly consumed: number;
+}
+
+function planStarRun(rest: string, strong: boolean, em: boolean): StarAction {
+  let count = 0;
+  while (rest[count] === "*") {
+    count += 1;
+  }
+  if (count === 0) {
+    return { kind: "literal", strong, em, consumed: 0 };
+  }
+  if (count > 3) {
+    return { kind: "literal", strong, em, consumed: count };
+  }
+  const after = rest.slice(count);
+  const look = (n: number) => hasLaterStarRun(after, n);
+  if (strong && em) {
+    if (count === 3) {
+      return { kind: "close", strong: false, em: false, consumed: 3 };
     }
-    return { strong: !strong, em: !em };
+    if (count === 1) {
+      return { kind: "close", strong: true, em: false, consumed: 1 };
+    }
+    if (count === 2) {
+      return { kind: "close", strong: false, em: true, consumed: 2 };
+    }
+    return { kind: "literal", strong, em, consumed: count };
   }
-  if (count === 2) {
-    return { strong: !strong, em };
+  if (strong) {
+    if (count === 2) {
+      return { kind: "close", strong: false, em: false, consumed: 2 };
+    }
+    if (count === 1 && look(1)) {
+      return { kind: "open", strong: true, em: true, consumed: 1 };
+    }
+    return { kind: "literal", strong, em, consumed: count };
   }
-  return { strong, em: !em };
+  if (em) {
+    if (count === 1) {
+      return { kind: "close", strong: false, em: false, consumed: 1 };
+    }
+    if (count === 2 && look(2)) {
+      return { kind: "open", strong: true, em: true, consumed: 2 };
+    }
+    return { kind: "literal", strong, em, consumed: count };
+  }
+  if (count === 1 && look(1)) {
+    return { kind: "open", strong: false, em: true, consumed: 1 };
+  }
+  if (count === 2 && look(2)) {
+    return { kind: "open", strong: true, em: false, consumed: 2 };
+  }
+  if (count === 3 && look(3)) {
+    return { kind: "open", strong: true, em: true, consumed: 3 };
+  }
+  return { kind: "literal", strong, em, consumed: count };
 }
 
 function sameStyle(a: InlineChunk, b: InlineChunk): boolean {
@@ -225,14 +286,14 @@ function splitInlineWords(body: string): InlineAtom[] {
       }
     }
     if (rest.startsWith("*")) {
-      let count = 0;
-      while ((rest[count] ?? "") === "*") {
-        count += 1;
+      const action = planStarRun(rest, strong, em);
+      if (action.kind === "literal") {
+        feedVisible("*".repeat(action.consumed));
+      } else {
+        strong = action.strong;
+        em = action.em;
       }
-      const next = applyStarRunDoc(count, strong, em);
-      strong = next.strong;
-      em = next.em;
-      index += count;
+      index += action.consumed;
       continue;
     }
     const char = rest[0] ?? "";
@@ -380,7 +441,7 @@ function styleOf(line: string, inLinks: boolean): DocStyle {
   if (line.startsWith("> ")) {
     return "quote";
   }
-  if (/^([-*+] |\d+\. )/.test(line)) {
+  if (/^\s*([-*+] |\d+\. )/.test(line)) {
     return "list";
   }
   if (/^!\[[^\]]*\]\([^)]+\)$/.test(line)) {

@@ -360,3 +360,28 @@ describe("nested emphasis wrapping", () => {
     expect(styled.some((line) => line.includes("\x1b[1m") && line.includes("\x1b[3m"))).toBe(true);
   });
 });
+
+describe("literal asterisks and nested list rendering", () => {
+  const strip = (text: string) => text.replaceAll("\x1b", "").replace(/\[[0-9;]*m/g, "");
+
+  it("keeps lone asterisks literal and unstyled", () => {
+    for (const md of ["2 * 3 = 6", "5*3=15", "field*"]) {
+      const doc = buildDocument(md, 40, [], { imageRows: 0 });
+      expect(doc.length).toBe(1);
+      const rendered = renderLine(doc[0]?.text ?? "", { style: "text", links: [] });
+      expect(strip(rendered)).toBe(md);
+      expect(rendered).not.toContain("\x1b[3m");
+    }
+  });
+
+  it("classifies indented nested list markers and renders bullets", () => {
+    const doc = buildDocument("- item\n  - sub\n    - deep", 80, [], { imageRows: 0 });
+    expect(doc.map((line) => line.style)).toEqual(["list", "list", "list"]);
+    const rendered = doc.map((line) =>
+      strip(renderLine(line.text, { style: line.style, links: [] })),
+    );
+    expect(rendered[0]).toBe("• item");
+    expect(rendered[1]).toBe("  • sub");
+    expect(rendered[2]).toBe("    • deep");
+  });
+});
