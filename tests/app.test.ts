@@ -445,7 +445,7 @@ describe("App mouse", () => {
     expect(app.mode).toBe("normal");
   });
 
-  it("uses Chrome-like tab shortcuts: Ctrl-T, Ctrl-W, Tab, Shift-Tab", async () => {
+  it("uses Chrome-like tab shortcuts: Ctrl-T, Ctrl-W and bracket tab switching", async () => {
     const app = linkApp();
     await app.openUrl("https://ex.com/a");
     app.handleKeys("\x18"); // Ctrl-T
@@ -454,9 +454,9 @@ describe("App mouse", () => {
     expect(app.render()[0]?.text).toContain("[2/2]");
     app.handleKeys("\x1b");
     await app.openUrl("https://ex.com/b");
-    app.handleKeys("\t"); // Tab -> next
+    app.handleKeys("["); // prev tab
     expect(app.activeTab.url).toBe("https://ex.com/a");
-    app.handleKeys("\x1b[Z"); // Shift-Tab -> previous
+    app.handleKeys("]"); // next tab
     expect(app.activeTab.url).toBe("https://ex.com/b");
     app.handleKeys("\x17"); // Ctrl-W closes active tab
     expect(app.tabs).toHaveLength(1);
@@ -1129,5 +1129,73 @@ describe("App selection layout stability", () => {
     expect(during.map((row) => strip(row.text))).toEqual(before.map((row) => strip(row.text)));
     expect(during.map((row) => row.image)).toEqual(before.map((row) => row.image));
     expect(during.map((row) => row.col)).toEqual(before.map((row) => row.col));
+  });
+});
+
+describe("App keyboard link focus", () => {
+  function linkFocusApp() {
+    return makeApp({
+      height: 12,
+      loadPageImpl: async (url) => ({
+        url,
+        article: article({
+          html:
+            '<p>Intro with <a href="https://ex.com/one">first link</a> then <a href="https://ex.com/two">second link</a>.</p><p>' +
+            "filler words ".repeat(80) +
+            '</p><p><a href="https://ex.com/three">third link</a></p>',
+          text: "x",
+          links: [
+            { index: 1, text: "first link", url: "https://ex.com/one" },
+            { index: 2, text: "second link", url: "https://ex.com/two" },
+            { index: 3, text: "third link", url: "https://ex.com/three" },
+          ],
+        }),
+        usedHeadless: false,
+      }),
+    }).app;
+  }
+
+  it("cycles links with Tab/Shift-Tab and highlights the focused one", async () => {
+    const app = linkFocusApp();
+    await app.openUrl("https://ex.com/a");
+    app.handleKeys("\t");
+    const first = app
+      .render()
+      .map((row) => row.text)
+      .join("\n");
+    expect(first).toContain("\x1b[1;7mfirst link");
+    expect(first).not.toContain("\x1b[1;7msecond link");
+    app.handleKeys("\t");
+    const second = app
+      .render()
+      .map((row) => row.text)
+      .join("\n");
+    expect(second).toContain("\x1b[1;7msecond link");
+    expect(second).not.toContain("\x1b[1;7mfirst link");
+    app.handleKeys("\x1b[Z"); // Shift-Tab goes back
+    expect(app.render().some((row) => row.text.includes("\x1b[1;7mfirst link"))).toBe(true);
+    app.handleKeys("\x1b[Z"); // wraps to the last link
+    expect(app.render().some((row) => row.text.includes("\x1b[1;7mthird link"))).toBe(true);
+  });
+
+  it("scrolls to a focused link far below and Enter follows it", async () => {
+    const app = linkFocusApp();
+    await app.openUrl("https://ex.com/a");
+    expect(app.activeTab.scroll).toBe(0);
+    app.handleKeys("\t\t\t"); // third link at the bottom
+    expect(app.activeTab.scroll).toBeGreaterThan(0);
+    const rendered = app.render();
+    expect(rendered.some((row) => row.text.includes("\x1b[1;7mthird link"))).toBe(true);
+    app.handleKeys("\r");
+    await app.settle();
+    expect(app.activeTab.url).toBe("https://ex.com/three");
+  });
+
+  it("Enter without a focused link does nothing", async () => {
+    const app = linkFocusApp();
+    await app.openUrl("https://ex.com/a");
+    app.handleKeys("\r");
+    await app.settle();
+    expect(app.activeTab.url).toBe("https://ex.com/a");
   });
 });

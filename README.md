@@ -35,10 +35,11 @@ Requires Node 22+ and an interactive terminal (TTY) for browsing.
 | `m` | toggle bookmark |
 | `v` | bookmarks list (`1-9` opens, `Esc` closes) |
 | `Ctrl-T` `Ctrl-W` | new tab / close tab (Chrome-style) |
-| `Ctrl-Tab` (`Tab`) `Ctrl-Shift-Tab` (`Shift-Tab`) | next / previous tab |
 | `t` `w` `]` `[` | new tab / close tab / next tab / prev tab |
 | `E` | export current page markdown to `<slug>.md` in cwd |
 | Mouse | click URL bar to edit; click a link to follow it in tweb; click an image (its left column) to open a centered zoom modal (click outside or `Esc` closes it); drag to select any rendered text — viewport, overlays, top bar, status bar, modal — (release copies it via OSC 52; `Esc` clears selection); wheel scrolls 3 lines |
+| `Tab` / `Shift-Tab` | focus next / previous link (highlighted inverse+bold, scrolls into view) |
+| `Enter` | follow the focused link (when none focused, does nothing) |
 | `1-9` | follow numbered link |
 | `Ctrl-C` / `Cmd-C` | copy current selection (any mode); `Ctrl-C` quits when there is no selection |
 | `Ctrl-V` / `Cmd-V` | paste clipboard text into the URL or search field (replaces a select-all); terminal paste (bracketed paste) works too |

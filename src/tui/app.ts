@@ -135,6 +135,7 @@ interface Tab {
   images: PageImage[];
   source: PageSource | undefined;
   fromCache: boolean;
+  focusedLink: number | null;
   history: string[];
   historySnapshots: (TabSnapshot | undefined)[];
   historyIndex: number;
@@ -174,8 +175,9 @@ const HELP_LINES = [
   "m            toggle bookmark",
   "v            bookmarks list",
   "E            export markdown to file",
+  "Tab/S-Tab    focus next / previous link",
+  "Enter        open focused link (or 1-9 numbered link)",
   "t w ] [      new tab / close tab / next tab / prev tab",
-  "1-9          follow numbered link",
   "q            quit",
 ];
 
@@ -193,6 +195,7 @@ function blankTab(): Tab {
     images: [],
     source: undefined,
     fromCache: false,
+    focusedLink: null,
     history: [],
     historySnapshots: [],
     historyIndex: -1,
@@ -618,6 +621,7 @@ export class App {
       }
     }
     this.selection = null;
+    tab.focusedLink = null;
     tab.url = loaded.url;
     tab.title = loaded.article.title;
     tab.markdown = markdown;
@@ -695,6 +699,7 @@ export class App {
     tab.search = "";
     tab.matches = [];
     tab.matchIndex = 0;
+    tab.focusedLink = null;
     tab.historyIndex = index;
     const maxScroll = Math.max(0, tab.doc.length - this.viewportRows());
     tab.scroll = Math.max(0, Math.min(snapshot.scroll, maxScroll));
@@ -752,6 +757,43 @@ export class App {
     }
     tab.matchIndex = (tab.matchIndex + delta + tab.matches.length) % tab.matches.length;
     this.scrollToCurrentMatch();
+  }
+
+  private ensureLineVisible(lineIndex: number): void {
+    const tab = this.tab;
+    const viewport = this.viewportRows();
+    if (lineIndex < tab.scroll) {
+      tab.scroll = lineIndex;
+    } else if (lineIndex >= tab.scroll + viewport) {
+      tab.scroll = lineIndex - viewport + 1;
+    }
+    this.clampScroll();
+  }
+
+  private focusLink(delta: number): void {
+    const tab = this.tab;
+    const links = tab.links;
+    if (links.length === 0) {
+      return;
+    }
+    const current =
+      tab.focusedLink === null ? -1 : links.findIndex((link) => link.index === tab.focusedLink);
+    const next =
+      current < 0
+        ? delta > 0
+          ? 0
+          : links.length - 1
+        : (current + delta + links.length) % links.length;
+    const link = links[next];
+    if (link === undefined) {
+      return;
+    }
+    tab.focusedLink = link.index;
+    const marker = `[${link.index}]`;
+    const lineIndex = tab.doc.findIndex((line) => line.text.includes(marker));
+    if (lineIndex >= 0) {
+      this.ensureLineVisible(lineIndex);
+    }
   }
 
   private toggleBookmarkCurrent(): void {
@@ -999,7 +1041,12 @@ export class App {
       }
       return;
     }
-    if (name === "esc") {
+    if (name === "enter") {
+      const focused = this.tab.focusedLink;
+      if (focused !== null) {
+        this.followLink(focused);
+      }
+    } else if (name === "esc") {
       this.selection = null;
       this.message = "";
     } else if (name === "down") {
@@ -1019,9 +1066,9 @@ export class App {
     } else if (name === "right") {
       this.enqueue(() => this.goHistory(1));
     } else if (name === "tab") {
-      this.switchTab(1);
+      this.focusLink(1);
     } else if (name === "shift-tab") {
-      this.switchTab(-1);
+      this.focusLink(-1);
     }
   }
 
@@ -1591,9 +1638,9 @@ export class App {
         return ["Esc or click outside closes · drag selects", "Esc closes"];
       default:
         return [
-          "o open · / search · b/f back/forward · m bookmark · v bookmarks · t tab · w close · E export · ? help",
-          "o open · / search · b/f · m bookmark · t tab · E export · ? help",
-          "o open · / search · b/f · ? help",
+          "o open · / search · Tab links Enter open · b/f back/forward · m bookmark · v bookmarks · t tab · w close · E export · ? help",
+          "o open · / search · Tab links · Enter open · b/f · m bookmark · t tab · E export · ? help",
+          "o open · / search · Tab links · ? help",
           "o open · / search · ? help",
           "o · / · ? help",
         ];
@@ -1723,6 +1770,7 @@ export class App {
         links: tab.links,
         ...(search === undefined ? {} : { search }),
         ...(selectionRange === undefined ? {} : { selection: selectionRange }),
+        ...(tab.focusedLink === null ? {} : { focusedLink: tab.focusedLink }),
       });
       if (styled.hits.length > 0) {
         this.linkHits.set(

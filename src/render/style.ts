@@ -16,6 +16,7 @@ export interface StyleOptions {
   readonly links: readonly PageLink[];
   readonly search?: SearchHighlight;
   readonly selection?: SelectionRange;
+  readonly focusedLink?: number | null;
 }
 
 export interface LinkHit {
@@ -317,7 +318,16 @@ export function renderLineWithHits(text: string, options: StyleOptions): StyledL
       reapplyBase = false;
     }
     out += part.open;
-    out += renderTokenText(part.text, column, options.selection, options.search);
+    const focused =
+      options.focusedLink !== undefined &&
+      options.focusedLink !== null &&
+      part.href !== null &&
+      part.linkIndex === options.focusedLink;
+    if (focused) {
+      out += `\x1b[1;7m${part.text}\x1b[0m`;
+    } else {
+      out += renderTokenText(part.text, column, options.selection, options.search);
+    }
     out += part.close;
     if (part.close.length > 0) {
       reapplyBase = true;
