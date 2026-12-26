@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { parseCliArgs, runCli } from "../src/index.js";
+import { saveSession } from "../src/state/state.js";
 
 function article() {
   return {
@@ -147,5 +148,56 @@ describe("runCli", () => {
     });
     expect(code).toBe(0);
     expect(mode).toBe("address");
+  });
+});
+
+describe("runCli session restore", () => {
+  it("restores all saved tabs and loads the active one on startup", async () => {
+    const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "tweb-cli-restore-")) };
+    saveSession(
+      {
+        tabs: [
+          {
+            url: "https://ex.com/a",
+            title: "A",
+            history: ["https://ex.com/a"],
+            historyIndex: 0,
+            scroll: 0,
+          },
+          {
+            url: "https://ex.com/b",
+            title: "B",
+            history: ["https://ex.com/b"],
+            historyIndex: 0,
+            scroll: 0,
+          },
+        ],
+        active: 1,
+      },
+      env,
+      "/home/u",
+    );
+    const io = capture();
+    const loaded: string[] = [];
+    let tabCount = 0;
+    let activeUrl = "";
+    const code = await runCli([], {
+      ...io,
+      env,
+      home: "/home/u",
+      isTTY: true,
+      loadPageImpl: async (url) => {
+        loaded.push(url);
+        return { url, article: article(), usedHeadless: false };
+      },
+      runTerminalImpl: async (app) => {
+        tabCount = app.tabs.length;
+        activeUrl = app.activeTab.url;
+      },
+    });
+    expect(code).toBe(0);
+    expect(tabCount).toBe(2);
+    expect(activeUrl).toBe("https://ex.com/b");
+    expect(loaded).toEqual(["https://ex.com/b"]);
   });
 });

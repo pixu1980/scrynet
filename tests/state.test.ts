@@ -6,8 +6,10 @@ import {
   appendHistory,
   loadBookmarks,
   loadHistory,
+  loadSession,
   saveBookmarks,
   saveHistory,
+  saveSession,
   toggleBookmark,
 } from "../src/state/state.js";
 
@@ -57,5 +59,51 @@ describe("bookmarks", () => {
     const bookmarks = [{ url: "https://ex.com/", title: "Ex" }];
     saveBookmarks(bookmarks, env, "/home/u");
     expect(loadBookmarks(env, "/home/u")).toEqual(bookmarks);
+  });
+});
+
+describe("session", () => {
+  it("round-trips full tab records", () => {
+    const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "tweb-session-state-")) };
+    const session = {
+      tabs: [
+        {
+          url: "https://ex.com/a",
+          title: "A",
+          history: ["https://ex.com/1", "https://ex.com/a"],
+          historyIndex: 1,
+          scroll: 12,
+        },
+        {
+          url: "https://ex.com/b",
+          title: "B",
+          history: ["https://ex.com/b"],
+          historyIndex: 0,
+          scroll: 0,
+        },
+      ],
+      active: 1,
+    };
+    saveSession(session, env, "/home/u");
+    expect(loadSession(env, "/home/u")).toEqual(session);
+  });
+
+  it("migrates legacy string-only sessions", () => {
+    const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "tweb-session-legacy-")) };
+    mkdirSync(join(env.XDG_STATE_HOME, "tweb"), { recursive: true });
+    writeFileSync(
+      join(env.XDG_STATE_HOME, "tweb", "session.json"),
+      JSON.stringify({ tabs: ["https://ex.com/a"], active: 0 }),
+    );
+    const session = loadSession(env, "/home/u");
+    expect(session.tabs).toEqual([
+      {
+        url: "https://ex.com/a",
+        title: "",
+        history: ["https://ex.com/a"],
+        historyIndex: 0,
+        scroll: 0,
+      },
+    ]);
   });
 });

@@ -154,9 +154,8 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
     await app.openUrl(args.url);
   } else {
     const session = loadSession(env, home);
-    const saved = session.tabs[session.active] ?? session.tabs[0];
-    if (saved !== undefined) {
-      await app.openUrl(saved);
+    if (session.tabs.length > 0) {
+      await app.restoreSession(session);
     } else {
       app.handleKeys("o");
     }

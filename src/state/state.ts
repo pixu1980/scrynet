@@ -14,8 +14,16 @@ export interface Bookmark {
   readonly title: string;
 }
 
+export interface SessionTab {
+  readonly url: string;
+  readonly title: string;
+  readonly history: readonly string[];
+  readonly historyIndex: number;
+  readonly scroll: number;
+}
+
 export interface SessionState {
-  readonly tabs: readonly string[];
+  readonly tabs: readonly SessionTab[];
   readonly active: number;
 }
 
@@ -135,8 +143,38 @@ export function loadSession(
   if (!isRecord(raw) || !Array.isArray(raw.tabs) || typeof raw.active !== "number") {
     return { tabs: [], active: 0 };
   }
-  const tabs = raw.tabs.filter((tab): tab is string => typeof tab === "string");
-  return { tabs, active: Math.max(0, Math.min(raw.active, Math.max(0, tabs.length - 1))) };
+  const tabs: SessionTab[] = [];
+  for (const item of raw.tabs) {
+    if (typeof item === "string") {
+      tabs.push({
+        url: item,
+        title: "",
+        history: [item],
+        historyIndex: 0,
+        scroll: 0,
+      });
+      continue;
+    }
+    if (!isRecord(item) || typeof item.url !== "string" || item.url.length === 0) {
+      continue;
+    }
+    const history = Array.isArray(item.history)
+      ? item.history.filter((entry): entry is string => typeof entry === "string")
+      : [item.url];
+    const safeHistory = history.length > 0 ? history : [item.url];
+    const rawIndex = typeof item.historyIndex === "number" ? Math.floor(item.historyIndex) : 0;
+    tabs.push({
+      url: item.url,
+      title: typeof item.title === "string" ? item.title : "",
+      history: safeHistory,
+      historyIndex: Math.max(0, Math.min(rawIndex, safeHistory.length - 1)),
+      scroll: typeof item.scroll === "number" && item.scroll > 0 ? Math.floor(item.scroll) : 0,
+    });
+  }
+  return {
+    tabs,
+    active: Math.max(0, Math.min(raw.active, Math.max(0, tabs.length - 1))),
+  };
 }
 
 export function saveSession(

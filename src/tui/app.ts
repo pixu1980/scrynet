@@ -28,6 +28,8 @@ import {
   type HistoryEntry,
   loadBookmarks,
   loadHistory,
+  type SessionState,
+  type SessionTab,
   saveBookmarks,
   saveHistory,
   saveSession,
@@ -168,6 +170,7 @@ const WHEEL_STEP = 1;
 const CONTENT_ROW = 3;
 const TAB_PAD = 2;
 const TAB_MAX_WIDTH = 28;
+const MARQUEE_STEP_MS = 320;
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 const HELP_LINES = [
@@ -462,7 +465,10 @@ export class App {
   private marqueeLabel = "";
   private marqueeInner = 0;
   private marqueeOffset = 0;
+  private marqueeAccumulator = 0;
   private marqueeKey = "";
+  private hoveredTabIndex: number | null = null;
+  private hoveredClose = false;
   private readonly imageBoxes = new Map<string, ImageBox>();
   private modal: ModalState | null = null;
   private addressSelectAll = false;
@@ -594,8 +600,78 @@ export class App {
   }
 
   private persistSession(): void {
-    const urls = this.tabList.map((tab) => tab.url).filter((url) => url.length > 0);
-    saveSession({ tabs: urls, active: this.activeTabIndex }, this.env, this.home);
+    const saved: SessionTab[] = [];
+    let active = 0;
+    this.tabList.forEach((tab, index) => {
+      if (tab.url.length === 0) {
+        return;
+      }
+      if (index === this.activeTabIndex) {
+        active = saved.length;
+      }
+      saved.push({
+        url: tab.url,
+        title: tab.title,
+        history: [...tab.history],
+        historyIndex: tab.historyIndex,
+        scroll: Math.max(0, tab.scroll),
+      });
+    });
+    saveSession(
+      {
+        tabs: saved,
+        active: Math.max(0, Math.min(active, Math.max(0, saved.length - 1))),
+      },
+      this.env,
+      this.home,
+    );
+  }
+
+  /** Restore all tabs saved in the session and load the active one. */
+  async restoreSession(session: SessionState): Promise<void> {
+    if (session.tabs.length === 0) {
+      return;
+    }
+    const restored: Tab[] = session.tabs.map((saved) => {
+      const tab = blankTab();
+      tab.url = saved.url;
+      tab.title = saved.title;
+      const history = saved.history.length > 0 ? [...saved.history] : [saved.url];
+      tab.history = history;
+      tab.historyIndex = Math.max(0, Math.min(saved.historyIndex, history.length - 1));
+      tab.historySnapshots = history.map(() => undefined);
+      tab.scroll = Math.max(0, saved.scroll);
+      return tab;
+    });
+    this.tabList.splice(0, this.tabList.length, ...restored);
+    this.activeTabIndex = Math.max(0, Math.min(session.active, restored.length - 1));
+    const active = this.tab;
+    if (active.url.length > 0) {
+      const savedScroll = active.scroll;
+      await this.navigate(active.url, { push: false, historyIndex: active.historyIndex });
+      const maxScroll = Math.max(0, this.tab.doc.length - this.viewportRows());
+      this.tab.scroll = Math.max(0, Math.min(savedScroll, maxScroll));
+    }
+    this.persistSession();
+  }
+
+  private lazyLoadTab(tab: Tab): void {
+    if (tab.markdown.length > 0 || tab.url.length === 0) {
+      return;
+    }
+    const url = tab.url;
+    const historyIndex = tab.historyIndex;
+    const savedScroll = tab.scroll;
+    this.enqueue(async () => {
+      if (tab.markdown.length > 0) {
+        return;
+      }
+      await this.navigate(url, { push: false, historyIndex });
+      if (this.tab === tab) {
+        const maxScroll = Math.max(0, tab.doc.length - this.viewportRows());
+        tab.scroll = Math.max(0, Math.min(savedScroll, maxScroll));
+      }
+    });
   }
 
   private async navigate(
@@ -823,6 +899,8 @@ export class App {
 
   private newTab(): void {
     this.selection = null;
+    this.marqueeOffset = 0;
+    this.marqueeAccumulator = 0;
     this.tabList.push(blankTab());
     this.activeTabIndex = this.tabList.length - 1;
     this.modeValue = "address";
@@ -831,27 +909,57 @@ export class App {
     this.persistSession();
   }
 
-  private closeTab(): void {
+  private activateTab(index: number): void {
+    const count = this.tabList.length;
+    if (count === 0) {
+      return;
+    }
+    this.activeTabIndex = Math.max(0, Math.min(index, count - 1));
+    this.modeValue = "normal";
+    this.message = "";
+    this.marqueeOffset = 0;
+    this.marqueeAccumulator = 0;
+    const tab = this.tab;
+    this.persistSession();
+    this.lazyLoadTab(tab);
+  }
+
+  private closeTabIndex(index: number): void {
+    if (index < 0 || index >= this.tabList.length) {
+      return;
+    }
     this.selection = null;
     if (this.tabList.length === 1) {
       this.tabList[0] = blankTab();
       this.activeTabIndex = 0;
     } else {
-      this.tabList.splice(this.activeTabIndex, 1);
-      this.activeTabIndex = Math.min(this.activeTabIndex, this.tabList.length - 1);
+      this.tabList.splice(index, 1);
+      if (index < this.activeTabIndex) {
+        this.activeTabIndex -= 1;
+      }
+      this.activeTabIndex = Math.max(0, Math.min(this.activeTabIndex, this.tabList.length - 1));
     }
+    this.hoveredTabIndex = null;
+    this.hoveredClose = false;
     this.modeValue = "normal";
     this.message = "";
+    this.lazyLoadTab(this.tab);
     this.persistSession();
   }
 
+  private closeTab(): void {
+    this.closeTabIndex(this.activeTabIndex);
+  }
+
   private switchTab(delta: number): void {
+    const count = this.tabList.length;
+    if (count === 0) {
+      return;
+    }
     this.selection = null;
     this.marqueeOffset = 0;
-    const count = this.tabList.length;
-    this.activeTabIndex = (this.activeTabIndex + delta + count) % count;
-    this.modeValue = "normal";
-    this.message = "";
+    this.marqueeAccumulator = 0;
+    this.activateTab((this.activeTabIndex + delta + count) % count);
   }
 
   private exportCurrent(): void {
@@ -1306,6 +1414,24 @@ export class App {
     return { row: clampedRow, col: Math.max(0, Math.min(line.length, col)) };
   }
 
+  private handleHover(row: number, column: number): void {
+    let hovered: number | null = null;
+    let onClose = false;
+    if (row === 1 && (this.modeValue === "normal" || this.modeValue === "address")) {
+      const cell = this.tabCells.find(
+        (candidate) => column >= candidate.start && column < candidate.end,
+      );
+      if (cell !== undefined) {
+        hovered = cell.index;
+        onClose = column >= cell.end - 2;
+      }
+    }
+    if (hovered !== this.hoveredTabIndex || onClose !== this.hoveredClose) {
+      this.hoveredTabIndex = hovered;
+      this.hoveredClose = onClose;
+    }
+  }
+
   private handleMousePress(row: number, column: number): void {
     this.selection = null;
     this.dragging = false;
@@ -1359,9 +1485,11 @@ export class App {
         (candidate) => column >= candidate.start && column < candidate.end,
       );
       if (cell !== undefined) {
-        this.activeTabIndex = cell.index;
-        this.modeValue = "normal";
-        this.message = "";
+        if (this.hoveredTabIndex === cell.index && column >= cell.end - 2) {
+          this.closeTabIndex(cell.index);
+        } else {
+          this.activateTab(cell.index);
+        }
       }
       return;
     }
@@ -1521,7 +1649,11 @@ export class App {
       return;
     }
     if ((event.button & 32) !== 0) {
-      this.handleMouseMotion(row, column);
+      if ((event.button & 3) === 3) {
+        this.handleHover(row, column);
+      } else {
+        this.handleMouseMotion(row, column);
+      }
       return;
     }
     if ((event.button & 3) !== 0) {
@@ -1629,10 +1761,10 @@ export class App {
     return `${cycle}${cycle}`.slice(start, start + this.marqueeInner);
   }
 
-  advanceMarquee(): boolean {
+  private syncMarquee(): { label: string; overflow: boolean } {
     const active = this.tabList[this.activeTabIndex];
     if (active === undefined) {
-      return false;
+      return { label: "", overflow: false };
     }
     const raw = `${this.activeTabIndex + 1}: ${active.title.length > 0 ? active.title : active.url.length > 0 ? active.url : "New tab"}`;
     const key = `${this.activeTabIndex}:${raw}:${this.marqueeInner}`;
@@ -1640,14 +1772,39 @@ export class App {
       this.marqueeLabel = raw;
       this.marqueeKey = key;
       this.marqueeOffset = 0;
+      this.marqueeAccumulator = 0;
     }
-    if (this.marqueeInner <= 0 || raw.length <= this.marqueeInner) {
+    const overflow = this.marqueeInner > 0 && raw.length > this.marqueeInner;
+    if (!overflow) {
       this.marqueeOffset = 0;
+      this.marqueeAccumulator = 0;
+    }
+    return { label: raw, overflow };
+  }
+
+  advanceMarquee(): boolean {
+    const { label, overflow } = this.syncMarquee();
+    if (!overflow) {
       return false;
     }
-    const cycleLen = raw.length + 3;
-    this.marqueeOffset = (this.marqueeOffset + 1) % cycleLen;
+    this.marqueeOffset = (this.marqueeOffset + 1) % (label.length + 3);
     return true;
+  }
+
+  /** Advance the marquee by elapsed time; returns true when the offset moved. */
+  tickMarquee(elapsedMs: number): boolean {
+    const { label, overflow } = this.syncMarquee();
+    if (!overflow) {
+      return false;
+    }
+    this.marqueeAccumulator += elapsedMs;
+    let moved = false;
+    while (this.marqueeAccumulator >= MARQUEE_STEP_MS) {
+      this.marqueeAccumulator -= MARQUEE_STEP_MS;
+      this.marqueeOffset = (this.marqueeOffset + 1) % (label.length + 3);
+      moved = true;
+    }
+    return moved;
   }
 
   private renderTabBar(): string {
@@ -1695,7 +1852,11 @@ export class App {
           ? raw.padEnd(inner)
           : this.marqueeWindow()
         : truncate(raw, inner).padEnd(inner);
-      const padded = `${" ".repeat(TAB_PAD)}${content}${" ".repeat(TAB_PAD)}`;
+      const hovered = i === this.hoveredTabIndex;
+      const closeGlyph = hovered
+        ? ` ${this.hoveredClose ? "\x1b[1;7m×\x1b[0m" : "\x1b[1m×\x1b[22m"}`
+        : "  ";
+      const padded = `${" ".repeat(TAB_PAD)}${content}${closeGlyph}`;
       this.tabCells.push({ start: col, end: col + cellWidth, index: i });
       parts.push(active ? `\x1b[7m${padded}\x1b[27m` : `\x1b[2m${padded}\x1b[22m`);
       col += cellWidth;

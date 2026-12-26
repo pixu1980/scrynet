@@ -136,7 +136,7 @@ export function runTerminal(app: App): Promise<void> {
   stdin.resume();
   const kittyKeyboard = supportsKittyKeyboard(process.env);
   stdout.write(
-    `\x1b[?1049h\x1b[?25l\x1b[?1002h\x1b[?1006h\x1b[?2004h${
+    `\x1b[?1049h\x1b[?25l\x1b[?1003h\x1b[?1006h\x1b[?2004h${
       kittyKeyboard ? "\x1b[>9u" : ""
     }\x1b[2J`,
   );
@@ -154,7 +154,7 @@ export function runTerminal(app: App): Promise<void> {
       }
       done = true;
       stdout.write(
-        `\x1b[?2004l${kittyKeyboard ? "\x1b[<u" : ""}\x1b[?1006l\x1b[?1002l\x1b[?25h\x1b[?1049l`,
+        `\x1b[?2004l${kittyKeyboard ? "\x1b[<u" : ""}\x1b[?1006l\x1b[?1003l\x1b[?25h\x1b[?1049l`,
       );
       stdin.setRawMode(false);
       stdin.pause();
@@ -222,10 +222,10 @@ export function runTerminal(app: App): Promise<void> {
     }, 90);
 
     const marqueeTimer = setInterval(() => {
-      if (app.advanceMarquee()) {
+      if (app.tickMarquee(50)) {
         paint();
       }
-    }, 180);
+    }, 50);
 
     const onResize = () => {
       ({ cols, rows } = terminalSize(stdout.columns, stdout.rows));

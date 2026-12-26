@@ -7,7 +7,7 @@ import type { ExtractedPage } from "../src/extract/readability.js";
 import type { LoadedPage } from "../src/fetch/pipeline.js";
 import type { ImageProtocol } from "../src/render/images.js";
 import { encodePng } from "../src/render/images.js";
-import { loadBookmarks, loadHistory } from "../src/state/state.js";
+import { loadBookmarks, loadHistory, loadSession } from "../src/state/state.js";
 import { App } from "../src/tui/app.js";
 
 function testPng(width = 64, height = 64): Uint8Array {
@@ -41,9 +41,10 @@ function makeApp(
     height?: number;
     clipboard?: (text: string) => void;
     clipboardReader?: () => void;
+    env?: { XDG_STATE_HOME: string };
   } = {},
 ) {
-  const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "tweb-app-")) };
+  const env = overrides.env ?? { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "tweb-app-")) };
   const loadPageImpl =
     overrides.loadPageImpl ??
     (async (url: string): Promise<LoadedPage> => ({
@@ -1320,5 +1321,95 @@ describe("App tab bar polish and marquee", () => {
     const moved = stripAnsi(app.render()[1]?.text ?? "");
     expect(moved).not.toBe(first);
     expect(moved.length).toBeLessThanOrEqual(40);
+  });
+});
+
+describe("App session restore and hover close", () => {
+  const strip = (text: string) => text.replaceAll("\x1b", "").replace(/\[[0-9;]*m/g, "");
+
+  it("remembers all tabs with urls, titles, history and scroll across restarts", async () => {
+    const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "tweb-session-")) };
+    const calls: string[] = [];
+    const loader = async (url: string): Promise<LoadedPage> => {
+      calls.push(url);
+      return {
+        url,
+        article: article({ title: `T ${url}` }),
+        usedHeadless: false,
+      };
+    };
+    const first = makeApp({ env, loadPageImpl: loader }).app;
+    await first.openUrl("https://ex.com/a1");
+    await first.openUrl("https://ex.com/a2");
+    first.handleKeys("t");
+    first.handleKeys("\x1b");
+    await first.openUrl("https://ex.com/b");
+    const session = loadSession(env, "/home/u");
+    expect(session.tabs.map((tab) => tab.url)).toEqual(["https://ex.com/a2", "https://ex.com/b"]);
+    expect(session.tabs[0]?.history).toEqual(["https://ex.com/a1", "https://ex.com/a2"]);
+    expect(session.active).toBe(1);
+
+    calls.length = 0;
+    const second = makeApp({ env, loadPageImpl: loader }).app;
+    await second.restoreSession(loadSession(env, "/home/u"));
+    expect(second.tabs.map((tab) => tab.url)).toEqual(["https://ex.com/a2", "https://ex.com/b"]);
+    expect(second.activeTab.url).toBe("https://ex.com/b");
+    expect(calls).toEqual(["https://ex.com/b"]);
+    // switch to the lazy tab: loads a2, then history back reaches a1
+    second.handleKeys("[");
+    await second.settle();
+    expect(second.activeTab.url).toBe("https://ex.com/a2");
+    expect(calls).toEqual(["https://ex.com/b", "https://ex.com/a2"]);
+    second.handleKeys("b");
+    await second.settle();
+    expect(second.activeTab.url).toBe("https://ex.com/a1");
+  });
+
+  it("shows an × button on tab hover and closes that tab when clicked", async () => {
+    const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "tweb-hover-")) };
+    const app = makeApp({
+      env,
+      width: 80,
+      height: 20,
+      loadPageImpl: async (url) => ({
+        url,
+        article: article({ title: `T ${url}` }),
+        usedHeadless: false,
+      }),
+    }).app;
+    await app.openUrl("https://ex.com/a");
+    app.handleKeys("t");
+    app.handleKeys("\x1b");
+    await app.openUrl("https://ex.com/b");
+    app.render();
+    expect(strip(app.render()[1]?.text ?? "")).not.toContain("×");
+    app.handleKeys("\x1b[<35;4;2M"); // hover over first tab cell
+    const hovered = app.render()[1]?.text ?? "";
+    expect(hovered).toContain("×");
+    app.handleKeys("\x1b[<35;28;2M"); // hover the × at the end of the cell
+    expect(app.render()[1]?.text).toContain("\x1b[1;7m×");
+    app.handleKeys("\x1b[<0;28;2M\x1b[<0;28;2m");
+    expect(app.tabs).toHaveLength(1);
+    expect(app.activeTab.url).toBe("https://ex.com/b");
+    app.handleKeys("\x1b[<35;3;5M"); // move away
+    expect(strip(app.render()[1]?.text ?? "")).not.toContain("×");
+  });
+
+  it("advances the marquee slowly with accumulated smooth ticks", async () => {
+    const { app } = makeApp({
+      width: 40,
+      height: 20,
+      loadPageImpl: async (url) => ({
+        url,
+        article: article({ title: "T https://ex.com/very-long-page-title" }),
+        usedHeadless: false,
+      }),
+    });
+    await app.openUrl("https://ex.com/a");
+    app.render();
+    expect(app.tickMarquee(100)).toBe(false);
+    expect(app.tickMarquee(100)).toBe(false);
+    expect(app.tickMarquee(100)).toBe(false); // 300ms < 320ms step
+    expect(app.tickMarquee(50)).toBe(true); // 350ms crosses one step
   });
 });
