@@ -167,8 +167,10 @@ const NAV_FORWARD_START = NAV_BACK_START + NAV_BUTTON_WIDTH;
 const NAV_RELOAD_START = NAV_FORWARD_START + NAV_BUTTON_WIDTH;
 const NAV_URL_START = NAV_RELOAD_START + NAV_BUTTON_WIDTH;
 const WHEEL_STEP = 1;
-const CONTENT_ROW = 3;
-const TAB_PAD = 2;
+const TAB_ROW = 2;
+const CONTENT_ROW = 4;
+const TAB_PAD_LEFT = 2;
+const TAB_PAD_RIGHT = 3;
 const TAB_MAX_WIDTH = 28;
 const MARQUEE_STEP_MS = 320;
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -560,7 +562,7 @@ export class App {
   }
 
   private viewportRows(): number {
-    return Math.max(1, this.height - 5);
+    return Math.max(1, this.height - 6);
   }
 
   private imageRows(): number {
@@ -1420,13 +1422,13 @@ export class App {
     let hovered: number | null = null;
     let onClose = false;
     let onPlus = false;
-    if (row === 1 && (this.modeValue === "normal" || this.modeValue === "address")) {
+    if (row === TAB_ROW && (this.modeValue === "normal" || this.modeValue === "address")) {
       const cell = this.tabCells.find(
         (candidate) => column >= candidate.start && column < candidate.end,
       );
       if (cell !== undefined) {
         hovered = cell.index;
-        onClose = column >= cell.end - 2;
+        onClose = column >= cell.end - 3;
       } else if (
         this.plusCell !== null &&
         column >= this.plusCell.start &&
@@ -1494,12 +1496,12 @@ export class App {
     if (mode !== "normal" && mode !== "address") {
       return;
     }
-    if (row === 1) {
+    if (row === TAB_ROW) {
       const cell = this.tabCells.find(
         (candidate) => column >= candidate.start && column < candidate.end,
       );
       if (cell !== undefined) {
-        if (this.hoveredTabIndex === cell.index && column >= cell.end - 2) {
+        if (this.hoveredTabIndex === cell.index && column >= cell.end - 3) {
           this.closeTabIndex(cell.index);
         } else {
           this.activateTab(cell.index);
@@ -1839,8 +1841,8 @@ export class App {
       TAB_MAX_WIDTH,
       Math.max(12, Math.floor((tabsArea - (count - 1) * separator) / count) - 1),
     );
-    const inner = Math.max(4, cellWidth - TAB_PAD * 2);
-    cellWidth = inner + TAB_PAD * 2;
+    const inner = Math.max(4, cellWidth - TAB_PAD_LEFT - TAB_PAD_RIGHT);
+    cellWidth = inner + TAB_PAD_LEFT + TAB_PAD_RIGHT;
     const total = count * cellWidth + (count - 1) * separator;
     let first = 0;
     let visibleCount = count;
@@ -1875,9 +1877,9 @@ export class App {
         : truncate(raw, inner).padEnd(inner);
       const hovered = i === this.hoveredTabIndex;
       const closeGlyph = hovered
-        ? ` ${this.hoveredClose ? "\x1b[1;7m×\x1b[0m" : "\x1b[1m×\x1b[22m"}`
-        : "  ";
-      const padded = `${" ".repeat(TAB_PAD)}${content}${closeGlyph}`;
+        ? ` ${this.hoveredClose ? "\x1b[1;7m×\x1b[0m" : "\x1b[1m×\x1b[22m"} `
+        : " ".repeat(TAB_PAD_RIGHT);
+      const padded = `${" ".repeat(TAB_PAD_LEFT)}${content}${closeGlyph}`;
       this.tabCells.push({ start: col, end: col + cellWidth, index: i });
       parts.push(active ? `\x1b[7m${padded}\x1b[27m` : `\x1b[2m${padded}\x1b[22m`);
       col += cellWidth;
@@ -2175,6 +2177,7 @@ export class App {
     }
     const rows: ScreenRow[] = [
       { text: this.addressRow(tab), image: null },
+      { text: "", image: null },
       { text: this.renderTabBar(), image: null },
       { text: `\x1b[2m${"─".repeat(this.width)}\x1b[22m`, image: null },
     ];
