@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   frameString,
+  imageSignature,
   nextFrame,
   supportsKittyKeyboard,
   syncFrame,
@@ -91,5 +92,28 @@ describe("nextFrame", () => {
   it("skips identical repaints and accepts changed ones", () => {
     expect(nextFrame("A", "A")).toEqual({ frame: "A", changed: false });
     expect(nextFrame("A", "B")).toEqual({ frame: "B", changed: true });
+  });
+});
+
+describe("frameString image persistence", () => {
+  it("skips image rows and escapes when drawImages is false", () => {
+    const rows = [
+      { text: "hello", image: null },
+      { text: "", image: "\x1b_Gimg\x1b\\" },
+    ];
+    const frame = frameString(rows, 10, "", false);
+    expect(frame).toContain("hello");
+    expect(frame).not.toContain("\x1b_Gimg");
+    expect(frame).not.toContain("\x1b[2;1H");
+  });
+
+  it("signs only image rows with their position and payload", () => {
+    const a = [
+      { text: "a", image: null },
+      { text: "", image: "\x1b_Gimg\x1b\\", col: 3 },
+    ];
+    expect(imageSignature(a)).toBe("1:3:\x1b_Gimg\x1b\\");
+    expect(imageSignature([{ text: "a", image: null }])).toBe("");
+    expect(imageSignature(a)).not.toBe(imageSignature([{ text: "a", image: null }]));
   });
 });

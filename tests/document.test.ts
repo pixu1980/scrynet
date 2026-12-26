@@ -255,3 +255,41 @@ describe("emphasis across wrapped lines", () => {
     }
   });
 });
+
+describe("css-tricks style feed rendering", () => {
+  it("hides heading markers and list markers when text is indented beside an image", () => {
+    const images = [{ index: 1, alt: "pic", url: "https://ex.com/i.png" }];
+    const boxes = new Map([["https://ex.com/i.png", { cols: 6, rows: 3 }]]);
+    const doc = buildDocument(
+      "![pic](https://ex.com/i.png)\n\n### Heading Beside Image\n\n- bullet item",
+      60,
+      images,
+      { imageBoxes: boxes },
+    );
+    const heading = doc.find((line) => line.style === "heading");
+    const bullet = doc.find((line) => line.style === "list");
+    expect(heading?.text.trimStart().startsWith("#")).toBe(false);
+    const renderedHeading = renderLine(heading?.text ?? "", {
+      style: "heading",
+      links: [],
+    });
+    expect(renderedHeading).not.toContain("#");
+    expect(renderedHeading).toContain("Heading Beside Image");
+    const renderedBullet = renderLine(bullet?.text ?? "", { style: "list", links: [] });
+    expect(renderedBullet).not.toContain("- ");
+    expect(renderedBullet).toContain("• ");
+  });
+
+  it("filters 'Popular this month' and 'Powered by Memberships' noise lines", () => {
+    const doc = buildDocument(
+      "Popular this month\n\nPowered by Memberships\n\nReal item\n\nJoin Today",
+      80,
+      [],
+    );
+    const text = doc.map((line) => line.text).join("\n");
+    expect(text).not.toContain("Popular this month");
+    expect(text).not.toContain("Powered by Memberships");
+    expect(text).not.toContain("Join Today");
+    expect(text).toContain("Real item");
+  });
+});

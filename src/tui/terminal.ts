@@ -21,6 +21,17 @@ export function syncFrame(frame: string): string {
   return `\x1b[?2026h${frame}\x1b[?2026l`;
 }
 
+/** Stable signature of image rows/positions so unchanged images are not repainted. */
+export function imageSignature(rows: readonly ScreenRow[]): string {
+  const parts: string[] = [];
+  rows.forEach((row, index) => {
+    if (row.image !== null) {
+      parts.push(`${index}:${row.col ?? 1}:${row.image}`);
+    }
+  });
+  return parts.join("|");
+}
+
 /** Frame-change guard: skip identical repaints (e.g. wheel at scroll end). */
 export function nextFrame(
   previous: string,
@@ -41,9 +52,17 @@ export function terminalSize(
 }
 
 /** Serialize screen rows into terminal escape sequences. */
-export function frameString(rows: readonly ScreenRow[], width: number, clearImages = ""): string {
+export function frameString(
+  rows: readonly ScreenRow[],
+  width: number,
+  clearImages = "",
+  drawImages = true,
+): string {
   let out = `${ESC}H${clearImages}`;
   rows.forEach((row, index) => {
+    if (row.image !== null && !drawImages) {
+      return;
+    }
     out += `${ESC}${index + 1};1H${ESC}2K`;
     if (row.image !== null) {
       return;
@@ -54,12 +73,14 @@ export function frameString(rows: readonly ScreenRow[], width: number, clearImag
     }
     out += row.text.length > width ? row.text.slice(0, width) : row.text;
   });
-  // Paint images after every text row so line clears and later rows cannot wipe them.
-  rows.forEach((row, index) => {
-    if (row.image !== null) {
-      out += `${ESC}${index + 1};${row.col ?? 1}H${row.image}`;
-    }
-  });
+  if (drawImages) {
+    // Paint images after every text row so line clears and later rows cannot wipe them.
+    rows.forEach((row, index) => {
+      if (row.image !== null) {
+        out += `${ESC}${index + 1};${row.col ?? 1}H${row.image}`;
+      }
+    });
+  }
   return out;
 }
 
@@ -88,6 +109,7 @@ export function runTerminal(app: App): Promise<void> {
     let done = false;
     let painting = false;
     let lastFrame = "";
+    let lastImageSig = "";
 
     const finish = () => {
       if (done) {
@@ -109,7 +131,16 @@ export function runTerminal(app: App): Promise<void> {
       if (done) {
         return;
       }
-      const candidate = syncFrame(frameString(app.render(), cols, clearImages));
+      const rows = app.render();
+      const signature = imageSignature(rows);
+      const drawImages = signature !== lastImageSig;
+      if (drawImages) {
+        lastImageSig = signature;
+      }
+      const hasImages = rows.some((row) => row.image !== null);
+      const candidate = syncFrame(
+        frameString(rows, cols, hasImages && drawImages ? clearImages : "", drawImages),
+      );
       const { frame, changed } = nextFrame(lastFrame, candidate);
       if (!changed) {
         return;
@@ -157,6 +188,7 @@ export function runTerminal(app: App): Promise<void> {
       ({ cols, rows } = terminalSize(stdout.columns, stdout.rows));
       app.resize(cols, rows);
       lastFrame = "";
+      lastImageSig = "";
       paint();
     };
 

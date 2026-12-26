@@ -143,3 +143,18 @@ describe("feed cards", () => {
     expect(md).not.toContain("dec.jpg");
   });
 });
+
+describe("feed metadata and time elements", () => {
+  it("cleans 'Article on <date>' to just the date", () => {
+    const md = articleToMarkdown({
+      title: "T",
+      html: '<p><time datetime="2026-11-18"><strong>Article</strong> on Nov 18, 2026</time></p><h3>Post title</h3>',
+      text: "Nov 18, 2026 Post title",
+      links: [],
+      images: [],
+    });
+    expect(md).toContain("Nov 18, 2026");
+    expect(md).not.toContain("Article on");
+    expect(md).toContain("### Post title");
+  });
+});

@@ -68,6 +68,14 @@ function inline(node: Node, linkIndex: Map<string, number>): string {
   if (tag === "BR") {
     return "\n";
   }
+  if (tag === "TIME") {
+    const raw = collapse(element.textContent ?? "");
+    const cleaned = raw.replace(
+      /^(?:article|published|posted|updated|last updated)\s+(?:on\s+)?/i,
+      "",
+    );
+    return cleaned.length > 0 ? cleaned : raw;
+  }
   if (tag === "IMG") {
     const alt = collapse(element.getAttribute("alt") ?? "");
     const src = element.getAttribute("src") ?? "";

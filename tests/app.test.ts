@@ -1100,3 +1100,34 @@ describe("App clickable image placeholders", () => {
     expect(app.mode).toBe("normal");
   });
 });
+
+describe("App selection layout stability", () => {
+  it("does not move text or image rows while selecting", async () => {
+    const { app } = makeApp({
+      protocol: "kitty",
+      width: 80,
+      height: 20,
+      loadPageImpl: async (url) => ({
+        url,
+        article: article({
+          html: `<p><img src="https://ex.com/i.png" alt="pic"></p><p>${"parola ".repeat(60)}</p>`,
+          text: "parola ".repeat(60),
+          images: [{ index: 1, alt: "pic", url: "https://ex.com/i.png" }],
+          links: [],
+        }),
+        usedHeadless: false,
+      }),
+      fetchImageImpl: async () => testPng(),
+    });
+    await app.openUrl("https://ex.com/a");
+    await app.loadVisibleImages();
+    const strip = (text: string) => text.replaceAll("\x1b", "").replace(/\[[0-9;]*m/g, "");
+    const before = app.render();
+    app.handleKeys("\x1b[<0;3;5M");
+    app.handleKeys("\x1b[<32;30;9M");
+    const during = app.render();
+    expect(during.map((row) => strip(row.text))).toEqual(before.map((row) => strip(row.text)));
+    expect(during.map((row) => row.image)).toEqual(before.map((row) => row.image));
+    expect(during.map((row) => row.col)).toEqual(before.map((row) => row.col));
+  });
+});

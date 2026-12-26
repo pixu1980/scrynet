@@ -59,7 +59,11 @@ Requires Node 22+ and an interactive terminal (TTY) for browsing.
    sites no longer produce mojibake). Image-only thumbnail links whose alt
    text is headline-length are dropped; decorative `alt=""` and SVG images
    are skipped, so div-soup portals (e.g. hwupgrade.it) render as compact
-   link cards instead of menus and empty image blocks.
+   link cards instead of menus and empty image blocks. Additional tokens cover
+   author directories (`author-grid`), leaderboards, sponsored cards,
+   screen-reader duplicates and hidden overlays; `<time>` metadata is cleaned
+   ("Article on Nov 18, 2026" → "Nov 18, 2026") and feed headings keep their
+   styling even when wrapped beside an image (no leaked `###`/`-` markers).
 3. **Fallback** — if extracted text is below `headless.thresholdChars` and
    `headless.enabled` is true, the page is re-rendered in system Chrome via
    `playwright-core` (no bundled browser), blocking images/fonts/stylesheets
@@ -115,7 +119,9 @@ Requires Node 22+ and an interactive terminal (TTY) for browsing.
    (same aspect math), borders show the alt text and URL; click outside the
    picture or press `Esc` to close. Frames are wrapped in a synchronized
    update (`CSI ?2026h/l`) so images do not flicker while scrolling; identical
-   frames are skipped (wheel at the scroll end repaints nothing), navigation
+   frames are skipped (wheel at the scroll end repaints nothing), unchanged
+   image rows are left untouched (signature check: selection or text repaint
+   does not clear/re-emit images, so nothing jumps while dragging), navigation
    shows a loading spinner with the pending URL in the top bar, and the
    kitty keyboard protocol is enabled on supporting terminals so `Cmd-C`/
    `Cmd-V` arrive as keys, along with bracketed paste (`CSI ?2004h`).

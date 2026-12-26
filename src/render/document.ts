@@ -36,6 +36,9 @@ const NOISE_PATTERNS: readonly RegExp[] = [
   /^sign up$/i,
   /^share$/i,
   /^listen$/i,
+  /^popular this month$/i,
+  /^powered by memberships$/i,
+  /^join today$/i,
 ];
 
 function isNoiseLine(line: string): boolean {
@@ -247,7 +250,8 @@ export function buildDocument(
     }
     const narrow = Math.max(10, width - current.cols - 2);
     const prefix = " ".repeat(current.cols + 2);
-    const pieces = wrapWithEmphasis(text, narrow);
+    const sideText = style === "heading" ? text.replace(/^#{1,6}\s+/, "") : text;
+    const pieces = wrapWithEmphasis(sideText, narrow);
     const take = Math.min(current.remaining, pieces.length);
     for (let i = 0; i < take; i += 1) {
       lines.push({ text: `${prefix}${pieces[i] ?? ""}`, style, image: null });

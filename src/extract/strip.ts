@@ -17,7 +17,7 @@ export function stripElements(document: Document, selectors: readonly string[]):
 }
 
 const NOISE_CLASS_PATTERN =
-  /(^|[-_ ])(header|menu|submenu|tagmenu|linksubmenu|linkmenu|voci|mobile-menu|mobile-menu-item|nav|navbar|navigation|breadcrumb|breadcrumbs|sidebar|widget|banner|promo|sponsor|advert|ads?|cookie|consent|newsletter|subscribe|social|share|search|popup|modal|overlay|tags?|trend|trends|fancy|download-item|thumb|thumb-container|img-wrapper|skiplink|skip-link)(\d|[-_ ]|$)/;
+  /(^|[-_ ])(header|menu|submenu|tagmenu|linksubmenu|linkmenu|voci|mobile-menu|mobile-menu-item|nav|navbar|navigation|breadcrumb|breadcrumbs|sidebar|widget|banner\w*|promo\w*|spon\w*|advert\w*|ads?|cookie|consent|newsletter|subscribe|social|share|search|popup|modal|overlay|tags?|trend|trends|fancy\w*|download-item|thumb\w*|img-wrapper|skiplink|skip-link|screen-reader-text|jetpack\w*|author-grid|leaderboard\w*|is-hidden)(\d|[-_ ]|$)/;
 
 const NOISE_TAGS = new Set([
   "NAV",
@@ -65,7 +65,7 @@ export function pruneBoilerplate(document: Document): number {
       continue;
     }
     const role = (element.getAttribute("role") ?? "").toLowerCase();
-    const hidden = element.getAttribute("aria-hidden") === "true";
+    const hidden = element.getAttribute("aria-hidden") === "true" || element.hasAttribute("hidden");
     const tagNoise =
       NOISE_TAGS.has(tag) ||
       role === "navigation" ||

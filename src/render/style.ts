@@ -98,32 +98,36 @@ function token(
 
 function prepare(text: string, style: DocStyle): Prepared {
   if (style === "heading") {
-    const match = /^(#{1,6})\s+/.exec(text);
+    const match = /^\s*(#{1,6})\s+/.exec(text);
     const level = match?.[1]?.length ?? 2;
     const body = match === null ? text : text.slice(match[0].length);
     const base = level <= 1 ? "\x1b[1;4m" : level === 2 ? "\x1b[1m" : "\x1b[1;2m";
     return { base, prefix: null, body };
   }
   if (style === "quote") {
+    const match = /^(\s*)>\s?/.exec(text);
+    const indent = match?.[1] ?? "";
     return {
       base: BASE_SGR.quote,
-      prefix: token("│ ", "", "", null, null),
-      body: text.replace(/^>\s?/, ""),
+      prefix: token(`${indent}│ `, "", "", null, null),
+      body: match === null ? text : text.slice(match[0].length),
     };
   }
   if (style === "list") {
-    if (/^[-*+]\s/.test(text)) {
+    const bullet = /^(\s*)[-*+]\s/.exec(text);
+    if (bullet !== null) {
+      const indent = bullet[1] ?? "";
       return {
         base: "",
-        prefix: token("• ", REF_OPEN, REF_CLOSE, null, null),
-        body: text.slice(2),
+        prefix: token(`${indent}• `, REF_OPEN, REF_CLOSE, null, null),
+        body: text.slice(bullet[0].length),
       };
     }
-    const ordered = /^(\d+\.)\s+/.exec(text);
+    const ordered = /^(\s*)(\d+\.)\s+/.exec(text);
     if (ordered !== null) {
       return {
         base: "",
-        prefix: token(`${ordered[1]} `, REF_OPEN, REF_CLOSE, null, null),
+        prefix: token(`${ordered[1] ?? ""}${ordered[2]} `, REF_OPEN, REF_CLOSE, null, null),
         body: text.slice(ordered[0].length),
       };
     }

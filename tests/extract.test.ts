@@ -1,6 +1,8 @@
+import { parseHTML } from "linkedom";
 import { describe, expect, it } from "vitest";
 import { BUILTIN_BLOCKLIST } from "../src/config/config.js";
 import { extractPage } from "../src/extract/readability.js";
+import { pruneBoilerplate } from "../src/extract/strip.js";
 
 const PAGE = `<!doctype html>
 <html>
@@ -121,5 +123,38 @@ describe("pruneBoilerplate", () => {
       BUILTIN_BLOCKLIST,
     );
     expect(page.text).toContain("Titolo");
+  });
+});
+
+describe("css-tricks style homepage boilerplate", () => {
+  it("prunes author-grid, leaderboard, spon, screen-reader text and hidden overlays", () => {
+    const html = `<html><body>
+      <div class="author-grid"><h1>CSS-Tricks is a learning community</h1>
+        <div class="author-row"><img src="/a.jpg" alt="View all articles by Una Kravets"><a>Una Kravets</a></div></div>
+      <div class="leaderboard-wrap">ADVERT</div>
+      <div class="spon-card">SPONSORED</div>
+      <div class="jetpack-instant-search">SEARCH OVERLAY</div>
+      <div class="post-slider"><div class="mini-card-grid">
+        <article class="mini-card"><time>Article on Nov 18, 2026</time>
+          <h3><a href="https://ex.com/art">When Everything Has Changed, What Do We Do Next?</a></h3>
+          <div class="author-row"><a><img alt="" src="/av.jpg"></a><a class="author-name" href="https://ex.com/andy">Andy Bell</a></div>
+        </article>
+      </div></div>
+      <div class="latest-articles"><article class="article-card">
+        <a href="https://ex.com/x"><img src="/big.jpg" alt=""><div class="screen-reader-text">Direct link to the article</div></a>
+        <div>Real article prose that must survive the pruning pass.</div>
+      </article></div>
+    </body></html>`;
+    const { document } = parseHTML(html);
+    pruneBoilerplate(document as unknown as Document);
+    const text = (document.documentElement?.textContent ?? "").replace(/\s+/g, " ");
+    expect(text).toContain("When Everything Has Changed");
+    expect(text).toContain("Andy Bell");
+    expect(text).toContain("Real article prose that must survive");
+    expect(text).not.toContain("CSS-Tricks is a learning community");
+    expect(text).not.toContain("ADVERT");
+    expect(text).not.toContain("SPONSORED");
+    expect(text).not.toContain("SEARCH OVERLAY");
+    expect(text).not.toContain("Direct link to the article");
   });
 });
