@@ -174,7 +174,7 @@ describe("App navigation and rendering", () => {
     app.handleKeys("k");
     expect(app.activeTab.scroll).toBe(0);
     app.handleKeys("G");
-    const max = app.activeTab.doc.length - (10 - 4);
+    const max = app.activeTab.doc.length - (10 - 5);
     expect(app.activeTab.scroll).toBe(max);
     expect(max).toBeGreaterThan(0);
     app.handleKeys("g");
@@ -377,7 +377,7 @@ describe("App images", () => {
     const app = makeApp({
       protocol: "kitty",
       width: 80,
-      height: 12,
+      height: 14,
       loadPageImpl: async (url) => ({
         url,
         article: article({
@@ -399,11 +399,11 @@ describe("App images", () => {
     const beside = app.activeTab.doc[imageDoc + 1];
     expect(beside?.text).toBe(`${" ".repeat(18)}after`);
     const atTop = app.render();
-    expect(atTop[2 + imageDoc]?.image).toBeNull();
-    app.handleKeys("jj");
+    expect(atTop[3 + imageDoc]?.image).toBeNull();
+    app.handleKeys("j");
     const scrolled = app.render();
-    expect(scrolled[imageDoc]?.image).toContain("\x1b_Ga=T");
-    expect(scrolled[imageDoc + 1]?.text).toContain("after");
+    expect(scrolled[3 + imageDoc - 1]?.image).toContain("\x1b_Ga=T");
+    expect(scrolled[3 + imageDoc]?.text).toContain("after");
   });
 
   it("skips image fetching when the protocol is none", async () => {
@@ -546,11 +546,11 @@ describe("App text selection", () => {
     await app.openUrl("https://ex.com/a");
     app.render();
     // rows: 2 = "Test Page", 3 = "", 4 = "hello world", 5 = "", 6 = "second line"
-    app.handleKeys("\x1b[<0;3;3M"); // press at row 2 col 0 (margin 2)
-    app.handleKeys("\x1b[<32;7;5M"); // drag to row 4 col 4 ("hello" end)
+    app.handleKeys("\x1b[<0;3;4M"); // press on title row 3 col 0
+    app.handleKeys("\x1b[<32;7;6M"); // drag to "hello" row 5 col 4
     const during = app.render();
     expect(during.some((row) => row.text.includes("\x1b[7mhello\x1b[27m"))).toBe(true);
-    app.handleKeys("\x1b[<0;7;5m"); // release
+    app.handleKeys("\x1b[<0;7;6m"); // release
     expect(clipboard).toHaveBeenCalledWith("Test Page\n\nhello");
     expect(app.status).toContain("Copied");
   });
@@ -559,9 +559,9 @@ describe("App text selection", () => {
     const { app } = selectableApp();
     await app.openUrl("https://ex.com/a");
     app.render();
-    app.handleKeys("\x1b[<0;3;3M");
-    app.handleKeys("\x1b[<32;7;5M");
-    app.handleKeys("\x1b[<0;7;5m");
+    app.handleKeys("\x1b[<0;3;6M");
+    app.handleKeys("\x1b[<32;7;6M");
+    app.handleKeys("\x1b[<0;7;6m");
     app.handleKeys("j");
     const scrolled = app.render();
     expect(scrolled.some((row) => row.text.includes("\x1b[7mhello\x1b[27m"))).toBe(true);
@@ -574,9 +574,9 @@ describe("App text selection", () => {
     const { app, clipboard } = selectableApp();
     await app.openUrl("https://ex.com/a");
     app.render();
-    app.handleKeys("\x1b[<0;5;5M"); // press row 4 col 2 ("llo world")
-    app.handleKeys("\x1b[<32;8;7M"); // drag to row 6 col 5 ("second")
-    app.handleKeys("\x1b[<0;8;7m");
+    app.handleKeys("\x1b[<0;5;6M"); // press row 5 col 2 ("llo world")
+    app.handleKeys("\x1b[<32;8;8M"); // drag to row 7 col 5 ("second")
+    app.handleKeys("\x1b[<0;8;8m");
     expect(clipboard).toHaveBeenCalledWith("llo world\n\nsecond");
   });
 
@@ -698,7 +698,7 @@ describe("App usability shortcuts", () => {
     const { app } = makeApp({ height: 10 });
     await app.openUrl("https://ex.com/a");
     app.handleKeys(" ");
-    expect(app.activeTab.scroll).toBe(6);
+    expect(app.activeTab.scroll).toBe(5);
   });
 
   it("Ctrl-C copies the selection when present and quits otherwise", async () => {
@@ -713,9 +713,9 @@ describe("App usability shortcuts", () => {
     });
     await app.openUrl("https://ex.com/a");
     app.render();
-    app.handleKeys("\x1b[<0;3;5M"); // press row 4 col 0 ("hello world")
-    app.handleKeys("\x1b[<32;7;5M"); // drag through col 4 ("hello")
-    app.handleKeys("\x1b[<0;7;5m");
+    app.handleKeys("\x1b[<0;3;6M"); // press row 5 col 0 ("hello world")
+    app.handleKeys("\x1b[<32;7;6M"); // drag through col 4 ("hello")
+    app.handleKeys("\x1b[<0;7;6m");
     clipboard.mockClear();
     app.handleKeys("\x03");
     expect(clipboard).toHaveBeenCalledWith("hello");
@@ -888,9 +888,9 @@ describe("App clipboard shortcuts and universal selection", () => {
     app.render();
     app.handleKeys("?");
     app.render();
-    app.handleKeys("\x1b[<0;3;3M"); // press row 2 col 0
-    app.handleKeys("\x1b[<32;12;3M");
-    app.handleKeys("\x1b[<0;12;3m");
+    app.handleKeys("\x1b[<0;3;4M"); // press row 3 col 0
+    app.handleKeys("\x1b[<32;12;4M");
+    app.handleKeys("\x1b[<0;12;4m");
     expect(clipboard).toHaveBeenCalled();
     expect(clipboard.mock.calls[0]?.[0]).toContain("tweb");
   });
@@ -1229,7 +1229,7 @@ describe("App tab bar and thin scrollbar", () => {
     await app.openUrl("https://ex.com/a");
     let strip = app.render()[1]?.text ?? "";
     expect(strip).toContain("1: T https://ex.com/a");
-    expect(strip).toContain("\x1b[7m 1:");
+    expect(strip).toContain("\x1b[7m  1:");
     app.handleKeys("t");
     expect(app.mode).toBe("address");
     expect(app.render()[1]?.text).toContain("2: New tab");
@@ -1238,12 +1238,12 @@ describe("App tab bar and thin scrollbar", () => {
     strip = app.render()[1]?.text ?? "";
     expect(strip).toContain("1: T https://ex.com/a");
     expect(strip).toContain("2: T https://ex.com/b");
-    expect(strip).toContain("\x1b[7m 2:");
-    expect(strip).toContain("\x1b[2m 1:");
+    expect(strip).toContain("\x1b[7m  2:");
+    expect(strip).toContain("\x1b[2m  1:");
     // click the first tab cell (row 1 -> y=2, column 0 -> x=1)
     app.handleKeys("\x1b[<0;2;2M\x1b[<0;2;2m");
     expect(app.activeTab.url).toBe("https://ex.com/a");
-    expect(app.render()[1]?.text).toContain("\x1b[7m 1:");
+    expect(app.render()[1]?.text).toContain("\x1b[7m  1:");
   });
 
   it("draws a thin scrollbar on the right when the page is scrollable", async () => {
@@ -1251,12 +1251,12 @@ describe("App tab bar and thin scrollbar", () => {
     await app.openUrl("https://ex.com/a");
     let rows = app.render();
     // viewport rows are 2..7 for height 20? viewport = height-4 = 16 -> rows 2..17
-    expect(rows[2]?.bar).toContain("┃");
+    expect(rows[3]?.bar).toContain("┃");
     expect(rows[17]?.bar).toContain("│");
     app.handleKeys("G");
     rows = app.render();
     expect(rows[17]?.bar).toContain("┃");
-    expect(rows[2]?.bar).toContain("│");
+    expect(rows[3]?.bar).toContain("│");
   });
 
   it("hides the scrollbar when the page fits in the viewport", async () => {
@@ -1270,6 +1270,55 @@ describe("App tab bar and thin scrollbar", () => {
       }),
     });
     await app.openUrl("https://ex.com/a");
-    expect(app.render()[2]?.bar).toBeUndefined();
+    expect(app.render()[3]?.bar).toBeUndefined();
+  });
+});
+
+describe("App tab bar polish and marquee", () => {
+  const stripAnsi = (text: string) => text.replaceAll("\x1b", "").replace(/\[[0-9;]*m/g, "");
+
+  it("pads tabs and leaves a separator row before the content", async () => {
+    const { app } = makeApp({ width: 80, height: 20 });
+    await app.openUrl("https://ex.com/a");
+    const rows = app.render();
+    const tabRow = rows[1]?.text ?? "";
+    expect(tabRow.startsWith("\x1b[7m  ")).toBe(true);
+    expect(tabRow).toContain("  \x1b[27m");
+    expect(stripAnsi(rows[2]?.text ?? "")).toBe("─".repeat(80));
+    expect(rows[3]?.text).toContain("Test Page");
+  });
+
+  it("scrolls a long active tab title as a slow marquee and stops for short titles", async () => {
+    const { app } = makeApp({
+      width: 40,
+      height: 20,
+      loadPageImpl: async (url) => ({
+        url,
+        article: article({ title: "T https://ex.com/very-long-page-title" }),
+        usedHeadless: false,
+      }),
+    });
+    const short = makeApp({
+      width: 80,
+      height: 20,
+      loadPageImpl: async (url) => ({
+        url,
+        article: article({ title: "Short" }),
+        usedHeadless: false,
+      }),
+    }).app;
+    await app.openUrl("https://ex.com/a");
+    await short.openUrl("https://ex.com/a");
+    app.render();
+    short.render();
+    expect(short.advanceMarquee()).toBe(false);
+    const first = stripAnsi(app.render()[1]?.text ?? "");
+    expect(first).toContain("1: T https");
+    expect(app.advanceMarquee()).toBe(true);
+    expect(app.advanceMarquee()).toBe(true);
+    expect(app.advanceMarquee()).toBe(true);
+    const moved = stripAnsi(app.render()[1]?.text ?? "");
+    expect(moved).not.toBe(first);
+    expect(moved.length).toBeLessThanOrEqual(40);
   });
 });

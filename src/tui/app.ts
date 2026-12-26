@@ -165,6 +165,9 @@ const NAV_FORWARD_START = NAV_BACK_START + NAV_BUTTON_WIDTH;
 const NAV_RELOAD_START = NAV_FORWARD_START + NAV_BUTTON_WIDTH;
 const NAV_URL_START = NAV_RELOAD_START + NAV_BUTTON_WIDTH;
 const WHEEL_STEP = 1;
+const CONTENT_ROW = 3;
+const TAB_PAD = 2;
+const TAB_MAX_WIDTH = 28;
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 const HELP_LINES = [
@@ -456,6 +459,10 @@ export class App {
     readonly end: number;
     readonly index: number;
   }> = [];
+  private marqueeLabel = "";
+  private marqueeInner = 0;
+  private marqueeOffset = 0;
+  private marqueeKey = "";
   private readonly imageBoxes = new Map<string, ImageBox>();
   private modal: ModalState | null = null;
   private addressSelectAll = false;
@@ -545,7 +552,7 @@ export class App {
   }
 
   private viewportRows(): number {
-    return Math.max(1, this.height - 4);
+    return Math.max(1, this.height - 5);
   }
 
   private imageRows(): number {
@@ -840,6 +847,7 @@ export class App {
 
   private switchTab(delta: number): void {
     this.selection = null;
+    this.marqueeOffset = 0;
     const count = this.tabList.length;
     this.activeTabIndex = (this.activeTabIndex + delta + count) % count;
     this.modeValue = "normal";
@@ -1166,8 +1174,11 @@ export class App {
     if (tab.doc.length === 0) {
       return null;
     }
-    const clampedRow = Math.max(2, Math.min(this.height - 2, row));
-    const lineIndex = Math.max(0, Math.min(tab.doc.length - 1, tab.scroll + (clampedRow - 2)));
+    const clampedRow = Math.max(CONTENT_ROW, Math.min(this.height - 3, row));
+    const lineIndex = Math.max(
+      0,
+      Math.min(tab.doc.length - 1, tab.scroll + (clampedRow - CONTENT_ROW)),
+    );
     const docLine = tab.doc[lineIndex];
     if (docLine === undefined) {
       return null;
@@ -1300,7 +1311,7 @@ export class App {
     this.dragging = false;
     const mode = this.modeValue;
     let docPos: Position | null = null;
-    if (mode === "normal" && row >= 2 && row <= this.height - 2) {
+    if (mode === "normal" && row >= CONTENT_ROW && row <= this.height - 3) {
       docPos = this.screenToDoc(row, column);
     }
     this.press = {
@@ -1378,7 +1389,7 @@ export class App {
     if (mode !== "normal" || this.modeValue !== "normal") {
       return;
     }
-    if (row < 2 || row > this.height - 2) {
+    if (row < CONTENT_ROW || row > this.height - 3) {
       return;
     }
     const imageHit = this.imageHits.get(row);
@@ -1609,6 +1620,36 @@ export class App {
     }
   }
 
+  private marqueeWindow(): string {
+    const cycle = `${this.marqueeLabel}${" ".repeat(3)}`;
+    if (cycle.length === 0 || this.marqueeInner <= 0) {
+      return "";
+    }
+    const start = this.marqueeOffset % cycle.length;
+    return `${cycle}${cycle}`.slice(start, start + this.marqueeInner);
+  }
+
+  advanceMarquee(): boolean {
+    const active = this.tabList[this.activeTabIndex];
+    if (active === undefined) {
+      return false;
+    }
+    const raw = `${this.activeTabIndex + 1}: ${active.title.length > 0 ? active.title : active.url.length > 0 ? active.url : "New tab"}`;
+    const key = `${this.activeTabIndex}:${raw}:${this.marqueeInner}`;
+    if (this.marqueeLabel !== raw || this.marqueeKey !== key) {
+      this.marqueeLabel = raw;
+      this.marqueeKey = key;
+      this.marqueeOffset = 0;
+    }
+    if (this.marqueeInner <= 0 || raw.length <= this.marqueeInner) {
+      this.marqueeOffset = 0;
+      return false;
+    }
+    const cycleLen = raw.length + 3;
+    this.marqueeOffset = (this.marqueeOffset + 1) % cycleLen;
+    return true;
+  }
+
   private renderTabBar(): string {
     const count = this.tabList.length;
     this.tabCells = [];
@@ -1617,12 +1658,11 @@ export class App {
     }
     const separator = 1;
     let cellWidth = Math.min(
-      24,
-      Math.max(10, Math.floor((this.width - (count - 1) * separator) / count) - 1),
+      TAB_MAX_WIDTH,
+      Math.max(12, Math.floor((this.width - (count - 1) * separator) / count) - 1),
     );
-    if (cellWidth < 6) {
-      cellWidth = Math.min(24, Math.max(6, Math.floor((this.width - separator) / 1) - 4));
-    }
+    const inner = Math.max(4, cellWidth - TAB_PAD * 2);
+    cellWidth = inner + TAB_PAD * 2;
     const total = count * cellWidth + (count - 1) * separator;
     let first = 0;
     let visibleCount = count;
@@ -1645,9 +1685,17 @@ export class App {
         col += 1;
       }
       const raw = `${i + 1}: ${tab.title.length > 0 ? tab.title : tab.url.length > 0 ? tab.url : "New tab"}`;
-      const label = truncate(raw, cellWidth - 1);
-      const padded = ` ${label}${" ".repeat(Math.max(0, cellWidth - 1 - label.length))}`;
       const active = i === this.activeTabIndex;
+      if (active) {
+        this.marqueeLabel = raw;
+        this.marqueeInner = inner;
+      }
+      const content = active
+        ? raw.length <= inner
+          ? raw.padEnd(inner)
+          : this.marqueeWindow()
+        : truncate(raw, inner).padEnd(inner);
+      const padded = `${" ".repeat(TAB_PAD)}${content}${" ".repeat(TAB_PAD)}`;
       this.tabCells.push({ start: col, end: col + cellWidth, index: i });
       parts.push(active ? `\x1b[7m${padded}\x1b[27m` : `\x1b[2m${padded}\x1b[22m`);
       col += cellWidth;
@@ -1675,12 +1723,12 @@ export class App {
             Math.round((tab.scroll / maxScroll) * (viewport - thumbSize)),
           );
     for (let i = 0; i < viewport; i += 1) {
-      const row = rows[2 + i];
+      const row = rows[CONTENT_ROW + i];
       if (row === undefined) {
         break;
       }
       const isThumb = i >= thumbStart && i < thumbStart + thumbSize;
-      rows[2 + i] = {
+      rows[CONTENT_ROW + i] = {
         ...row,
         bar: isThumb ? "\x1b[1m┃\x1b[22m" : "\x1b[2m│\x1b[22m",
       };
@@ -1941,8 +1989,9 @@ export class App {
     const rows: ScreenRow[] = [
       { text: this.addressRow(tab), image: null },
       { text: this.renderTabBar(), image: null },
+      { text: `\x1b[2m${"─".repeat(this.width)}\x1b[22m`, image: null },
     ];
-    rows.push(...this.viewportContent(tab, 2));
+    rows.push(...this.viewportContent(tab, CONTENT_ROW));
     while (rows.length < height - 2) {
       rows.push({ text: "", image: null });
     }

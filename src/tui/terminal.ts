@@ -161,6 +161,7 @@ export function runTerminal(app: App): Promise<void> {
       stdin.off("data", onData);
       stdout.off("resize", onResize);
       clearInterval(spinnerTimer);
+      clearInterval(marqueeTimer);
       resolve();
     };
 
@@ -219,6 +220,12 @@ export function runTerminal(app: App): Promise<void> {
         paint();
       }
     }, 90);
+
+    const marqueeTimer = setInterval(() => {
+      if (app.advanceMarquee()) {
+        paint();
+      }
+    }, 180);
 
     const onResize = () => {
       ({ cols, rows } = terminalSize(stdout.columns, stdout.rows));

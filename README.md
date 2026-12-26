@@ -83,7 +83,7 @@ Requires Node 22+ and an interactive terminal (TTY) for browsing.
    dim, italic, underline and inverse attributes only, no color codes, so it
    inherits the terminal palette in light and dark themes. The top bar has
    clickable `←` `→` `↻` buttons (dimmed when disabled) followed by URL and
-   title. Below it a browser-style tab strip lists every open tab (`1: title │ 2: title │ …`, active tab in reverse video, inactive dim): clicking a tab cell switches to it; overflow scrolls a window around the active tab. Scrollable pages show a thin scrollbar in the rightmost column (`┃` thumb bold over a dim `│` track, one column reserved from the content width). A dim rule separates the status bar from the viewport; the status
+   title. Below it a browser-style tab strip lists every open tab (`  1: title  │   2: title  …` with 2-column cells and 2-column inner padding per side; active tab in reverse video, inactive dim): clicking a tab cell switches to it, the active tab title slowly marquee-scrolls inside its cell when too long, overflow scrolls a window around the active tab, and a dim rule row separates the strip from the content. Scrollable pages show a thin scrollbar in the rightmost column (`┃` thumb bold over a dim `│` track, one column reserved from the content width). A dim rule separates the status bar from the viewport; the status
    bar always shows adaptive contextual key hints (shortened as width
    shrinks), plus navigation metadata on the right: scroll %, search match
    counter, tab index, source badge (`mirror`/`headless`), `cache`, link and
