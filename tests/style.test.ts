@@ -210,3 +210,19 @@ describe("literal asterisks in the tokenizer", () => {
     expect(out).toContain("\x1b[1ma * b\x1b[22m");
   });
 });
+
+describe("adjacent emphasis runs", () => {
+  it("parses **A***B* as bold A followed by italic B without literal markers", () => {
+    const out = renderLine("**A***B*", { style: "text", links: [] });
+    expect(out).not.toContain("*");
+    expect(out).toContain("\x1b[1mA\x1b[22m");
+    expect(out).toContain("\x1b[3mB\x1b[23m");
+  });
+
+  it("parses *A***B** as italic A followed by bold B", () => {
+    const out = renderLine("*A***B**", { style: "text", links: [] });
+    expect(out).not.toContain("*");
+    expect(out).toContain("\x1b[3mA\x1b[23m");
+    expect(out).toContain("\x1b[1mB\x1b[22m");
+  });
+});

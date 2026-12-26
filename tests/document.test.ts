@@ -385,3 +385,24 @@ describe("literal asterisks and nested list rendering", () => {
     expect(rendered[2]).toBe("    • deep");
   });
 });
+
+describe("adjacent emphasis in rendered list items", () => {
+  const strip = (text: string) => text.replaceAll("\x1b", "").replace(/\[[0-9;]*m/g, "");
+
+  it("renders - **A***B* as styled bullets without literal stars", () => {
+    const doc = buildDocument("- **A***B*", 80, [], { imageRows: 0 });
+    expect(doc[0]?.style).toBe("list");
+    const rendered = renderLine(doc[0]?.text ?? "", { style: "list", links: [] });
+    expect(strip(rendered)).toBe("• AB");
+    expect(rendered).toContain("\x1b[1mA");
+    expect(rendered).toContain("\x1b[3mB");
+  });
+
+  it("keeps bold+italic adjacent runs wrapping without literal stars", () => {
+    const doc = buildDocument("**A***B* tail **C***D*", 12, [], { imageRows: 0 });
+    for (const line of doc) {
+      const rendered = renderLine(line.text, { style: "text", links: [] });
+      expect(strip(rendered)).not.toContain("*");
+    }
+  });
+});

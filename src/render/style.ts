@@ -146,7 +146,8 @@ function emphasisSgr(strong: boolean, em: boolean): { open: string; close: strin
   return { open, close };
 }
 
-function hasLaterStarRun(text: string, count: number): boolean {
+function starRunLengths(text: string): number[] {
+  const runs: number[] = [];
   let index = 0;
   while (index < text.length) {
     if (text[index] === "*") {
@@ -154,77 +155,114 @@ function hasLaterStarRun(text: string, count: number): boolean {
       while (text[index + run] === "*") {
         run += 1;
       }
-      if (run === count) {
-        return true;
-      }
+      runs.push(run);
       index += run;
       continue;
     }
     index += 1;
   }
-  return false;
+  return runs;
 }
 
-interface StarAction {
-  readonly kind: "open" | "close" | "literal";
+function hasStarRunLength(text: string, length: number): boolean {
+  return starRunLengths(text).includes(length);
+}
+
+function hasStarRunAtLeast(text: string, length: number): boolean {
+  return starRunLengths(text).some((run) => run >= length);
+}
+
+interface StarResult {
   readonly strong: boolean;
   readonly em: boolean;
   readonly consumed: number;
+  readonly literal: string;
 }
 
-function planStarRun(rest: string, strong: boolean, em: boolean): StarAction {
+/**
+ * Consume a star run: closers first (a 3-run while strong closes strong and
+ * opens em, symmetric while em), then openers only when a matching closer
+ * exists later; unmatched stars stay literal.
+ */
+function applyStarRun(rest: string, strong: boolean, em: boolean): StarResult {
   let count = 0;
   while (rest[count] === "*") {
     count += 1;
   }
   if (count === 0) {
-    return { kind: "literal", strong, em, consumed: 0 };
+    return { strong, em, consumed: 0, literal: "" };
   }
   if (count > 3) {
-    return { kind: "literal", strong, em, consumed: count };
+    return { strong, em, consumed: count, literal: "*".repeat(count) };
   }
   const after = rest.slice(count);
-  const look = (n: number) => hasLaterStarRun(after, n);
-  if (strong && em) {
-    if (count === 3) {
-      return { kind: "close", strong: false, em: false, consumed: 3 };
+  const lookEm = () => hasStarRunLength(after, 1) || hasStarRunLength(after, 3);
+  const lookStrong = () => hasStarRunAtLeast(after, 2);
+  let stars = count;
+  let nextStrong = strong;
+  let nextEm = em;
+  if (nextStrong && nextEm) {
+    if (stars >= 3) {
+      nextStrong = false;
+      nextEm = false;
+      stars -= 3;
+    } else if (stars === 1) {
+      nextEm = false;
+      stars = 0;
+    } else if (stars === 2) {
+      nextStrong = false;
+      stars = 0;
     }
-    if (count === 1) {
-      return { kind: "close", strong: true, em: false, consumed: 1 };
+  } else if (nextStrong) {
+    if (stars >= 2) {
+      nextStrong = false;
+      stars -= 2;
     }
-    if (count === 2) {
-      return { kind: "close", strong: false, em: true, consumed: 2 };
+  } else if (nextEm) {
+    if (stars >= 1) {
+      nextEm = false;
+      stars -= 1;
     }
-    return { kind: "literal", strong, em, consumed: count };
   }
-  if (strong) {
-    if (count === 2) {
-      return { kind: "close", strong: false, em: false, consumed: 2 };
+  while (stars > 0) {
+    if (!nextStrong && !nextEm) {
+      if (stars >= 3 && hasStarRunAtLeast(after, 3)) {
+        nextStrong = true;
+        nextEm = true;
+        stars -= 3;
+      } else if (stars >= 2 && lookStrong()) {
+        nextStrong = true;
+        stars -= 2;
+      } else if (stars >= 1 && lookEm()) {
+        nextEm = true;
+        stars -= 1;
+      } else {
+        break;
+      }
+    } else if (nextStrong && !nextEm) {
+      if (stars >= 1 && lookEm()) {
+        nextEm = true;
+        stars -= 1;
+      } else {
+        break;
+      }
+    } else if (!nextStrong && nextEm) {
+      if (stars >= 2 && lookStrong()) {
+        nextStrong = true;
+        stars -= 2;
+      } else {
+        break;
+      }
+    } else {
+      break;
     }
-    if (count === 1 && look(1)) {
-      return { kind: "open", strong: true, em: true, consumed: 1 };
-    }
-    return { kind: "literal", strong, em, consumed: count };
   }
-  if (em) {
-    if (count === 1) {
-      return { kind: "close", strong: false, em: false, consumed: 1 };
-    }
-    if (count === 2 && look(2)) {
-      return { kind: "open", strong: true, em: true, consumed: 2 };
-    }
-    return { kind: "literal", strong, em, consumed: count };
-  }
-  if (count === 1 && look(1)) {
-    return { kind: "open", strong: false, em: true, consumed: 1 };
-  }
-  if (count === 2 && look(2)) {
-    return { kind: "open", strong: true, em: false, consumed: 2 };
-  }
-  if (count === 3 && look(3)) {
-    return { kind: "open", strong: true, em: true, consumed: 3 };
-  }
-  return { kind: "literal", strong, em, consumed: count };
+  return {
+    strong: nextStrong,
+    em: nextEm,
+    consumed: count,
+    literal: "*".repeat(stars),
+  };
 }
 
 function tokenize(body: string, linksByIndex: Map<number, PageLink>): Token[] {
@@ -302,13 +340,14 @@ function tokenize(body: string, linksByIndex: Map<number, PageLink>): Token[] {
       }
     }
     if (rest.startsWith("*")) {
-      const action = planStarRun(rest, strong, em);
-      if (action.kind === "literal") {
-        plain += "*".repeat(action.consumed);
+      const action = applyStarRun(rest, strong, em);
+      if (action.literal.length > 0 && action.strong === strong && action.em === em) {
+        plain += action.literal;
       } else {
         flushPlain();
         strong = action.strong;
         em = action.em;
+        plain += action.literal;
       }
       index += action.consumed;
       continue;
