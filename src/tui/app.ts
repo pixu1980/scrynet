@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { TwebConfig } from "../config/config.js";
 import type { PageImage, PageLink } from "../extract/readability.js";
 import { fetchImage } from "../fetch/image.js";
-import { type LoadedPage, loadPage } from "../fetch/pipeline.js";
+import { type LoadedPage, loadPage, type PageSource } from "../fetch/pipeline.js";
 import { sanitizeUrl } from "../fetch/url.js";
 import {
   buildDocument,
@@ -111,6 +111,17 @@ interface PressState {
   readonly plainRows: readonly string[];
 }
 
+interface TabSnapshot {
+  readonly url: string;
+  readonly title: string;
+  readonly markdown: string;
+  readonly links: readonly PageLink[];
+  readonly images: readonly PageImage[];
+  readonly scroll: number;
+  readonly source: PageSource | undefined;
+  readonly fromCache: boolean;
+}
+
 interface Tab {
   url: string;
   title: string;
@@ -122,7 +133,10 @@ interface Tab {
   matchIndex: number;
   links: PageLink[];
   images: PageImage[];
+  source: PageSource | undefined;
+  fromCache: boolean;
   history: string[];
+  historySnapshots: (TabSnapshot | undefined)[];
   historyIndex: number;
 }
 
@@ -177,7 +191,10 @@ function blankTab(): Tab {
     matchIndex: 0,
     links: [],
     images: [],
+    source: undefined,
+    fromCache: false,
     history: [],
+    historySnapshots: [],
     historyIndex: -1,
   };
 }
@@ -518,7 +535,7 @@ export class App {
   }
 
   private viewportRows(): number {
-    return Math.max(1, this.height - 3);
+    return Math.max(1, this.height - 4);
   }
 
   private imageRows(): number {
@@ -594,6 +611,12 @@ export class App {
       imageRows: this.imageRows(),
       imageBoxes: this.imageBoxes,
     });
+    if (options.push && tab.historyIndex >= 0) {
+      const previous = tab.historySnapshots[tab.historyIndex];
+      if (previous !== undefined) {
+        tab.historySnapshots[tab.historyIndex] = { ...previous, scroll: tab.scroll };
+      }
+    }
     this.selection = null;
     tab.url = loaded.url;
     tab.title = loaded.article.title;
@@ -605,17 +628,34 @@ export class App {
     tab.matchIndex = 0;
     tab.links = [...loaded.article.links];
     tab.images = [...loaded.article.images];
+    tab.source = loaded.source;
+    tab.fromCache = loaded.fromCache === true;
 
+    const snapshot: TabSnapshot = {
+      url: loaded.url,
+      title: tab.title,
+      markdown,
+      links: [...tab.links],
+      images: [...tab.images],
+      scroll: 0,
+      source: tab.source,
+      fromCache: tab.fromCache,
+    };
     if (options.historyIndex !== undefined) {
       tab.historyIndex = options.historyIndex;
+      tab.historySnapshots[tab.historyIndex] = snapshot;
     } else if (options.push) {
       tab.history = tab.history.slice(0, tab.historyIndex + 1);
+      tab.historySnapshots = tab.historySnapshots.slice(0, tab.historyIndex + 1);
       tab.history.push(loaded.url);
+      tab.historySnapshots.push(snapshot);
       tab.historyIndex = tab.history.length - 1;
     } else if (tab.historyIndex >= 0) {
       tab.history[tab.historyIndex] = loaded.url;
+      tab.historySnapshots[tab.historyIndex] = snapshot;
     } else {
       tab.history.push(loaded.url);
+      tab.historySnapshots.push(snapshot);
       tab.historyIndex = tab.history.length - 1;
     }
 
@@ -640,11 +680,43 @@ export class App {
     await this.navigate(rawUrl, { push: true });
   }
 
+  private restoreSnapshot(tab: Tab, index: number, snapshot: TabSnapshot): void {
+    tab.url = snapshot.url;
+    tab.title = snapshot.title;
+    tab.markdown = snapshot.markdown;
+    tab.links = [...snapshot.links];
+    tab.images = [...snapshot.images];
+    tab.source = snapshot.source;
+    tab.fromCache = snapshot.fromCache;
+    tab.doc = buildDocument(snapshot.markdown, this.contentWidth(), snapshot.images, {
+      imageRows: this.imageRows(),
+      imageBoxes: this.imageBoxes,
+    });
+    tab.search = "";
+    tab.matches = [];
+    tab.matchIndex = 0;
+    tab.historyIndex = index;
+    const maxScroll = Math.max(0, tab.doc.length - this.viewportRows());
+    tab.scroll = Math.max(0, Math.min(snapshot.scroll, maxScroll));
+    this.selection = null;
+    this.message = "";
+    this.loadingValue = false;
+  }
+
   private async goHistory(delta: number): Promise<void> {
     const tab = this.tab;
     const target = tab.historyIndex + delta;
     const url = tab.history[target];
     if (url === undefined) {
+      return;
+    }
+    const current = tab.historySnapshots[tab.historyIndex];
+    if (current !== undefined) {
+      tab.historySnapshots[tab.historyIndex] = { ...current, scroll: tab.scroll };
+    }
+    const snapshot = tab.historySnapshots[target];
+    if (snapshot !== undefined) {
+      this.restoreSnapshot(tab, target, snapshot);
       return;
     }
     await this.navigate(url, { push: false, historyIndex: target });
@@ -1338,16 +1410,19 @@ export class App {
   }
 
   private openImageModal(image: PageImage): void {
-    if (this.protocolValue === "none") {
-      this.message = "Inline images are not supported by this terminal";
-      return;
-    }
     this.selection = null;
     this.message = "";
     this.modeValue = "image";
-    this.modal = { url: image.url, alt: image.alt, fit: null, escape: null, failed: false };
+    const unsupported = this.protocolValue === "none";
+    this.modal = {
+      url: image.url,
+      alt: image.alt,
+      fit: null,
+      escape: null,
+      failed: unsupported,
+    };
     const bytes = this.imageBytes.get(image.url);
-    if (bytes !== undefined) {
+    if (bytes !== undefined && !unsupported) {
       this.buildModalEscape(bytes);
     }
   }
@@ -1478,30 +1553,86 @@ export class App {
     const max = this.maxScroll();
     const percent = max === 0 ? 100 : Math.round((tab.scroll / max) * 100);
     parts.push(`${percent}%`);
-    return parts.join(" · ");
+    parts.push(`tab ${this.activeTabIndex + 1}/${this.tabList.length}`);
+    if (tab.source === "mirror") {
+      parts.push("mirror");
+    } else if (tab.source === "headless") {
+      parts.push("headless");
+    }
+    if (tab.fromCache) {
+      parts.push("cache");
+    }
+    if (tab.links.length > 0) {
+      parts.push(tab.links.length === 1 ? "1 link" : `${tab.links.length} links`);
+    }
+    if (tab.images.length > 0) {
+      parts.push(tab.images.length === 1 ? "1 img" : `${tab.images.length} imgs`);
+    }
+    const maxMeta = Math.max(12, Math.floor(this.width * 0.5));
+    let text = parts.join(" · ");
+    while (text.length > maxMeta && parts.length > 2) {
+      parts.pop();
+      text = parts.join(" · ");
+    }
+    return text;
+  }
+
+  private hintCandidates(): readonly string[] {
+    switch (this.modeValue) {
+      case "address":
+        return ["Enter go · Esc cancel · Ctrl/Cmd+V paste", "Enter · Esc"];
+      case "search":
+        return ["Enter search · Esc cancel · n/N next/prev", "Enter · Esc · n/N"];
+      case "bookmarks":
+        return ["1-9 open · Esc close", "1-9 · Esc"];
+      case "help":
+        return ["any key closes", "any key"];
+      case "image":
+        return ["Esc or click outside closes · drag selects", "Esc closes"];
+      default:
+        return [
+          "o open · / search · b/f back/forward · m bookmark · v bookmarks · t tab · w close · E export · ? help",
+          "o open · / search · b/f · m bookmark · t tab · E export · ? help",
+          "o open · / search · b/f · ? help",
+          "o open · / search · ? help",
+          "o · / · ? help",
+        ];
+    }
   }
 
   private statusLine(): string {
-    let left: string;
-    let dimLeft = false;
-    if (this.modeValue === "search") {
-      left = ` /${this.inputValue}█`;
-    } else if (this.modeValue === "bookmarks") {
-      left = " bookmarks — 1-9 open, esc close";
-    } else if (this.modeValue === "help") {
-      left = " help — any key closes";
-    } else if (this.message.length > 0) {
-      left = ` ${this.message}`;
-    } else {
-      left = " o open · / search · Ctrl-L url · ? help";
-      dimLeft = true;
+    const meta = ` ${this.statusInfo()} `;
+    const budget = Math.max(1, this.width - meta.length - 1);
+    const hints = this.hintCandidates();
+    const shortest = hints[hints.length - 1] ?? "";
+    const msg = this.modeValue === "search" ? "" : this.message;
+    const msgMin = msg.length > 0 ? Math.min(msg.length, 20) + 3 : 0;
+    let chosenHint = shortest;
+    for (const candidate of hints) {
+      if (candidate.length + msgMin <= budget) {
+        chosenHint = candidate;
+        break;
+      }
     }
-    const info = ` ${this.statusInfo()} `;
-    const room = Math.max(1, this.width - info.length - 1);
-    const truncated = truncate(left, room);
-    const gap = Math.max(1, this.width - truncated.length - info.length);
-    const styledLeft = dimLeft ? `\x1b[2m${truncated}\x1b[22m` : truncated;
-    return ansiTruncate(`${styledLeft}${" ".repeat(gap)}\x1b[2m${info}\x1b[22m`, this.width);
+    let left: string;
+    if (this.modeValue === "search") {
+      const prompt = `/${this.inputValue}█`;
+      const hintBudget = Math.max(1, budget - prompt.length - 3);
+      const hint = chosenHint.length <= hintBudget ? chosenHint : shortest;
+      left = ` ${prompt} · \x1b[2m${hint}\x1b[22m`;
+    } else {
+      let msgPart = "";
+      if (msg.length > 0) {
+        const room = budget - chosenHint.length - 3;
+        if (room >= 6) {
+          msgPart = `${truncate(msg, room)} · `;
+        }
+      }
+      left = ` ${msgPart}\x1b[2m${chosenHint}\x1b[22m`;
+    }
+    const leftPlain = stripAnsiText(left);
+    const gap = Math.max(1, this.width - leftPlain.length - meta.length);
+    return ansiTruncate(`${left}${" ".repeat(gap)}\x1b[2m${meta}\x1b[22m`, this.width);
   }
 
   private addressRow(tab: Tab): string {
@@ -1606,7 +1737,7 @@ export class App {
       const screenRow = firstRow + i;
       const spanRows = line.sideImage?.rows ?? IMAGE_ROWS;
       const fitsAboveStatus =
-        line.image !== null && screenRow + spanRows <= Math.max(4, this.height) - 1;
+        line.image !== null && screenRow + spanRows <= Math.max(4, this.height) - 2;
       const image =
         line.image === null || !fitsAboveStatus
           ? null
@@ -1641,8 +1772,12 @@ export class App {
       }
     } else {
       const middle = Math.floor(height / 2);
+      const failure =
+        this.protocolValue === "none"
+          ? " Inline images are not supported by this terminal — Esc closes"
+          : " Image could not be loaded — Esc closes";
       rows[middle] = {
-        text: modal.failed ? " Image could not be loaded" : " Loading image…",
+        text: modal.failed ? failure : " Loading image…",
         image: null,
       };
     }
@@ -1664,9 +1799,10 @@ export class App {
       { text: `\x1b[2m${"─".repeat(this.width)}\x1b[22m`, image: null },
     ];
     rows.push(...this.viewportContent(tab, 2));
-    while (rows.length < height - 1) {
+    while (rows.length < height - 2) {
       rows.push({ text: "", image: null });
     }
+    rows.push({ text: `\x1b[2m${"─".repeat(this.width)}\x1b[22m`, image: null });
     rows.push({ text: this.statusLine(), image: null });
     const finalRows = rows.slice(0, height);
     this.lastPlainRows = finalRows.map((row) => stripAnsiText(row.text));

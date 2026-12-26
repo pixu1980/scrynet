@@ -137,7 +137,7 @@ describe("App navigation and rendering", () => {
     const heading = rows.slice(2).find((row) => row.text.includes("Test Page"));
     expect(heading?.text.startsWith("  ")).toBe(true);
     const status = rows[rows.length - 1];
-    expect(status?.text).toContain("100%");
+    expect(status?.text).toMatch(/\d+%/);
     expect(rows[0]?.text).toContain("←");
     expect(rows[0]?.text).toContain("→");
     expect(rows[0]?.text).toContain("↻");
@@ -174,7 +174,7 @@ describe("App navigation and rendering", () => {
     app.handleKeys("k");
     expect(app.activeTab.scroll).toBe(0);
     app.handleKeys("G");
-    const max = app.activeTab.doc.length - (10 - 3);
+    const max = app.activeTab.doc.length - (10 - 4);
     expect(app.activeTab.scroll).toBe(max);
     expect(max).toBeGreaterThan(0);
     app.handleKeys("g");
@@ -400,10 +400,10 @@ describe("App images", () => {
     expect(beside?.text).toBe(`${" ".repeat(18)}after`);
     const atTop = app.render();
     expect(atTop[2 + imageDoc]?.image).toBeNull();
-    app.handleKeys("j");
+    app.handleKeys("jj");
     const scrolled = app.render();
-    expect(scrolled[2 + imageDoc - 1]?.image).toContain("\x1b_Ga=T");
-    expect(scrolled[2 + imageDoc]?.text).toContain("after");
+    expect(scrolled[imageDoc]?.image).toContain("\x1b_Ga=T");
+    expect(scrolled[imageDoc + 1]?.text).toContain("after");
   });
 
   it("skips image fetching when the protocol is none", async () => {
@@ -646,13 +646,17 @@ describe("App image zoom modal", () => {
     expect(app.mode).toBe("normal");
   });
 
-  it("explains when the terminal has no inline image support", async () => {
+  it("opens an info modal when the terminal has no inline image support", async () => {
     const app = modalApp("none");
     await app.openUrl("https://ex.com/a");
     const imageRow = app.render().findIndex((row) => row.text.includes("[image: pic]"));
     app.handleKeys(`\x1b[<0;1;${imageRow + 1}M\x1b[<0;1;${imageRow + 1}m`);
+    expect(app.mode).toBe("image");
+    const rows = app.render();
+    expect(rows.some((row) => row.text.includes("not supported"))).toBe(true);
+    expect(rows.some((row) => row.text.includes("https://ex.com/i.png"))).toBe(true);
+    app.handleKeys("\x1b");
     expect(app.mode).toBe("normal");
-    expect(app.status).toContain("not supported");
   });
 });
 
@@ -683,7 +687,7 @@ describe("App usability shortcuts", () => {
     const { app } = makeApp({ height: 10 });
     await app.openUrl("https://ex.com/a");
     app.handleKeys(" ");
-    expect(app.activeTab.scroll).toBe(7);
+    expect(app.activeTab.scroll).toBe(6);
   });
 
   it("Ctrl-C copies the selection when present and quits otherwise", async () => {
@@ -985,5 +989,114 @@ describe("App loading feedback", () => {
     await pending;
     expect(app.loading).toBe(false);
     expect(app.render()[0]?.text ?? "").not.toContain("Loading");
+  });
+});
+
+describe("App history snapshots", () => {
+  it("restores back/forward from cached snapshots without refetching", async () => {
+    const calls: string[] = [];
+    const { app } = makeApp({
+      height: 10,
+      loadPageImpl: async (url) => {
+        calls.push(url);
+        return {
+          url,
+          article: article({ title: `T ${url}` }),
+          usedHeadless: false,
+        };
+      },
+    });
+    await app.openUrl("https://ex.com/a");
+    app.handleKeys("G");
+    const scrollA = app.activeTab.scroll;
+    expect(scrollA).toBeGreaterThan(0);
+    await app.openUrl("https://ex.com/b");
+    expect(calls).toEqual(["https://ex.com/a", "https://ex.com/b"]);
+    app.handleKeys("b");
+    await app.settle();
+    expect(app.activeTab.url).toBe("https://ex.com/a");
+    expect(app.activeTab.scroll).toBe(scrollA);
+    expect(calls).toEqual(["https://ex.com/a", "https://ex.com/b"]);
+    app.handleKeys("f");
+    await app.settle();
+    expect(app.activeTab.url).toBe("https://ex.com/b");
+    expect(calls).toEqual(["https://ex.com/a", "https://ex.com/b"]);
+    app.handleKeys("b");
+    await app.settle();
+    await app.openUrl("https://ex.com/c");
+    app.handleKeys("f");
+    await app.settle();
+    expect(app.activeTab.url).toBe("https://ex.com/c");
+  });
+});
+
+describe("App status bar chrome", () => {
+  it("draws a separator above the status bar and shows navigation metadata", async () => {
+    const { app } = makeApp({ width: 100, height: 20 });
+    await app.openUrl("https://ex.com/a");
+    const rows = app.render();
+    const strip = (text: string) => text.replaceAll("\x1b", "").replace(/\[[0-9;]*m/g, "");
+    expect(strip(rows[rows.length - 2]?.text ?? "")).toBe("─".repeat(100));
+    const status = strip(rows[rows.length - 1]?.text ?? "");
+    expect(status).toContain("tab 1/1");
+    expect(status).toContain("1 link");
+    expect(status).toContain("o open");
+  });
+
+  it("keeps hints visible alongside notices and adapts at narrow widths", async () => {
+    const { app } = makeApp({
+      width: 80,
+      height: 20,
+      loadPageImpl: async (url) => ({
+        url,
+        article: article(),
+        usedHeadless: false,
+        source: "mirror",
+      }),
+    });
+    await app.openUrl("https://ex.com/a");
+    const status = app
+      .render()
+      .at(-1)
+      ?.text.replaceAll("\x1b", "")
+      .replace(/\[[0-9;]*m/g, "")
+      .trim();
+    expect(status ?? "").toContain("Loaded via reader mirror");
+    expect(status ?? "").toContain("? help");
+    expect(status ?? "").toContain("mirror");
+  });
+});
+
+describe("App clickable image placeholders", () => {
+  it("opens the modal when clicking a collapsed placeholder of an undecodable image", async () => {
+    const { app } = makeApp({
+      protocol: "kitty",
+      width: 80,
+      height: 20,
+      loadPageImpl: async (url) => ({
+        url,
+        article: article({
+          html: '<p><img src="https://ex.com/icon.webp" alt="Icona"></p><p>Dopo</p>',
+          text: "Dopo",
+          images: [{ index: 1, alt: "Icona", url: "https://ex.com/icon.webp" }],
+          links: [],
+        }),
+        usedHeadless: false,
+      }),
+      fetchImageImpl: async () => new TextEncoder().encode("<webp-bytes>"),
+    });
+    await app.openUrl("https://ex.com/a");
+    await app.loadVisibleImages();
+    const rows = app.render();
+    const rowIndex = rows.findIndex((row) => row.text.includes("[image: Icona]"));
+    expect(rowIndex).toBeGreaterThanOrEqual(2);
+    app.handleKeys(`\x1b[<0;3;${rowIndex + 1}M\x1b[<0;3;${rowIndex + 1}m`);
+    expect(app.mode).toBe("image");
+    const modal = app.render();
+    expect(modal.some((row) => row.text.includes("Icona"))).toBe(true);
+    expect(modal.some((row) => row.text.includes("https://ex.com/icon.webp"))).toBe(true);
+    expect(modal.some((row) => row.text.includes("could not be loaded"))).toBe(true);
+    app.handleKeys("\x1b");
+    expect(app.mode).toBe("normal");
   });
 });

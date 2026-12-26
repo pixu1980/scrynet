@@ -265,7 +265,7 @@ export function buildDocument(
     sideState.current = null;
     const box = boxes?.get(image.url);
     if (box !== undefined && box.rows <= 0) {
-      lines.push({ text: placeholderFor(image), style: "image", image: null });
+      lines.push({ text: placeholderFor(image), style: "image", image });
       return;
     }
     if (box !== undefined) {

@@ -29,7 +29,7 @@ Requires Node 22+ and an interactive terminal (TTY) for browsing.
 | click `←` `→` `↻` on top bar | back / forward / reload; each button owns a 4-column hit cell (dimmed and inert when unavailable) |
 | `/` | search in page (`Enter` confirm, `n`/`N` next/prev) |
 | `j` `k` `d` `u` `g` `G` | scroll line / page / top / bottom |
-| `b` `f` | back / forward |
+| `b` `f` | back / forward (restores the cached rendered snapshot per tab, no refetch) |
 | `Ctrl-R` | reload current page (the top URL bar shows `⠋ Loading <url>` with a spinner while fetching) |
 | `Space` `d` `u` | page down / page up |
 | `m` | toggle bookmark |
@@ -78,8 +78,11 @@ Requires Node 22+ and an interactive terminal (TTY) for browsing.
    dim, italic, underline and inverse attributes only, no color codes, so it
    inherits the terminal palette in light and dark themes. The top bar has
    clickable `←` `→` `↻` buttons (dimmed when disabled) followed by URL and
-   title; the status bar shows scroll percent, search match counter and
-   notices. Link-list
+   title. A dim rule separates the status bar from the viewport; the status
+   bar always shows adaptive contextual key hints (shortened as width
+   shrinks), plus navigation metadata on the right: scroll %, search match
+   counter, tab index, source badge (`mirror`/`headless`), `cache`, link and
+   image counts. Notices share the left side while hints stay visible. Link-list
    sections and Medium boilerplate lines (member-only label, read time,
    "Read this story for free", "Press enter or click to view image") are
    filtered from the TUI view while `--export` keeps the full markdown with
@@ -100,6 +103,10 @@ Requires Node 22+ and an interactive terminal (TTY) for browsing.
    cleared at the start of every frame (`a=d,d=a`) so they scroll with the
    text instead of sticking to old rows. Unsupported terminals keep the
    `[img N: alt] URL` placeholder and images never paint over the status bar.
+   Collapsed or undecodable images (WebP, SVG, icons, failed downloads) stay
+   as clickable underlined `[image: alt]` placeholders: clicking opens the
+   centered image modal, which shows the alt text and URL even when the
+   terminal has no image protocol or the format is unsupported.
    Images are laid out at the left of their following text: the image box
    (fitted to at most a third of the content width, 8 rows) sits in the left
    column while the next text wraps in the remaining width, returning to full

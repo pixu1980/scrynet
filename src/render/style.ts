@@ -50,7 +50,7 @@ const BASE_SGR: Record<Exclude<DocStyle, "heading">, string> = {
   code: "\x1b[2m",
   quote: "\x1b[3;2m",
   list: "",
-  image: "\x1b[2m",
+  image: "\x1b[2;4m",
   rule: "\x1b[2m",
   links: "\x1b[2m",
 };
