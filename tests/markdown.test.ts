@@ -182,3 +182,43 @@ describe("compact feed list items", () => {
     expect(md).toContain("- Testo con **grassetto** normale");
   });
 });
+
+describe("list item block children and metadata joins", () => {
+  function mdOf(html: string): string {
+    return articleToMarkdown({
+      title: "T",
+      html,
+      text: "x",
+      links: [{ index: 1, text: "Titolo", url: "https://ex.com/t" }],
+      images: [],
+    });
+  }
+
+  it("keeps the bullet when a list item holds a paragraph block", () => {
+    expect(mdOf("<ul><li><p>Only paragraph</p></li></ul>")).toContain("- Only paragraph");
+  });
+
+  it("keeps inline and block children in source order under the bullet", () => {
+    const md = mdOf("<ul><li><p>Para</p>tail</li></ul>");
+    expect(md).toContain("- Para\n  tail");
+    expect(md.indexOf("Para")).toBeLessThan(md.indexOf("tail"));
+    expect(md).not.toContain("- tail");
+  });
+
+  it("does not inject separators between adjacent inline emphasis elements", () => {
+    const md = mdOf("<ul><li><strong>A</strong><em>B</em></li></ul>");
+    expect(md).toContain("- **A***B*");
+    expect(md).not.toContain("**A** · *B*");
+  });
+
+  it("still joins feed metadata elements with a middle dot", () => {
+    const md = mdOf(
+      '<ul><li><time>26 DIC</time><span>Telefonia</span><a href="https://ex.com/t">Titolo</a></li></ul>',
+    );
+    expect(md).toContain("- 26 DIC · Telefonia · [Titolo][1]");
+  });
+
+  it("keeps nested list bullets", () => {
+    expect(mdOf("<ul><li>item<ul><li>sub</li></ul></li></ul>")).toContain("- item\n  - sub");
+  });
+});

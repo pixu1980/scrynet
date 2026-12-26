@@ -87,64 +87,99 @@ function inline(node: Node, linkIndex: Map<string, number>): string {
   return children();
 }
 
+function isMetadataElement(element: Element | null): boolean {
+  if (element === null) {
+    return false;
+  }
+  const tag = element.tagName.toUpperCase();
+  if (tag === "TIME" || tag === "SPAN") {
+    return true;
+  }
+  const marker = `${element.getAttribute("class") ?? ""} ${element.getAttribute("itemprop") ?? ""}`;
+  return /\b(data|categoria|category|date|meta|tag|author|byline)\b/i.test(marker);
+}
+
 function listItem(node: Node, marker: string, linkIndex: Map<string, number>, depth: number) {
   const element = node as Element;
-  const inlinePieces: Array<{ readonly raw: string; readonly element: boolean }> = [];
-  const blocksOut: string[] = [];
+  const entries: Array<{ readonly text: string; readonly kind: "own" | "nested" }> = [];
+  let inlineText = "";
+  let previousWasElement = false;
+  let previousWasMetadata = false;
+  let previousRaw = "";
+
+  const flushInline = () => {
+    const trimmed = inlineText.trim();
+    if (trimmed.length > 0) {
+      entries.push({ text: trimmed, kind: "own" });
+    }
+    inlineText = "";
+    previousWasElement = false;
+    previousWasMetadata = false;
+    previousRaw = "";
+  };
+
   for (const child of Array.from(element.childNodes)) {
     const childElement = child.nodeType === 1 ? (child as Element) : null;
     const childTag = childElement === null ? "" : childElement.tagName.toUpperCase();
     if (childElement !== null && ["UL", "OL"].includes(childTag)) {
-      blocksOut.push(blocks(child, linkIndex, depth + 1));
+      flushInline();
+      entries.push({ text: block(child, linkIndex, depth + 1), kind: "nested" });
       continue;
     }
     if (
       childElement !== null &&
       ["P", "DIV", "PRE", "BLOCKQUOTE", "TABLE", "FIGURE"].includes(childTag)
     ) {
-      blocksOut.push(block(child, linkIndex, depth));
+      flushInline();
+      const text = block(child, linkIndex, depth).trim();
+      if (text.length > 0) {
+        entries.push({ text, kind: "own" });
+      }
       continue;
     }
     const raw = inline(child, linkIndex).replace(/\s+/g, " ");
-    if (raw.trim().length === 0) {
-      continue;
-    }
-    inlinePieces.push({ raw, element: childElement !== null });
-  }
-  let inlineText = "";
-  let previousWasElement = false;
-  let previousRaw = "";
-  for (const piece of inlinePieces) {
-    const text = piece.raw.trim();
+    const text = raw.trim();
     if (text.length === 0) {
       continue;
     }
+    const isElement = childElement !== null;
+    const isMetadata = isMetadataElement(childElement);
     if (inlineText.length === 0) {
       inlineText = text;
-    } else if (previousWasElement && piece.element) {
+    } else if (isElement && previousWasElement && (isMetadata || previousWasMetadata)) {
       inlineText = `${inlineText} · ${text}`;
-    } else if (previousRaw.endsWith(" ") || piece.raw.startsWith(" ")) {
+    } else if (previousRaw.endsWith(" ") || raw.startsWith(" ")) {
       inlineText = `${inlineText} ${text}`;
     } else {
       inlineText += text;
     }
-    previousWasElement = piece.element;
-    previousRaw = piece.raw;
+    previousWasElement = isElement;
+    previousWasMetadata = isMetadata;
+    previousRaw = raw;
   }
+  flushInline();
+
   const indent = "  ".repeat(depth);
-  const lines: string[] = [];
-  if (inlineText.trim().length > 0) {
-    lines.push(`${marker}${inlineText}`);
+  const continuation = " ".repeat(marker.length);
+  const outLines: string[] = [];
+  let firstUsed = false;
+  for (const entry of entries) {
+    if (entry.kind === "nested") {
+      for (const line of entry.text.split("\n")) {
+        outLines.push(line);
+      }
+      continue;
+    }
+    for (const line of entry.text.split("\n")) {
+      if (!firstUsed) {
+        outLines.push(`${indent}${marker}${line}`);
+        firstUsed = true;
+      } else {
+        outLines.push(`${indent}${continuation}${line}`);
+      }
+    }
   }
-  if (inlineText.length > 0 && inlineText.trim().length === 0) {
-    lines.push(...blocksOut);
-  } else {
-    lines.push(...blocksOut);
-  }
-  return lines
-    .filter((line) => line.length > 0)
-    .map((line) => `${indent}${line}`)
-    .join("\n");
+  return outLines.join("\n");
 }
 
 function listBlock(element: Element, linkIndex: Map<string, number>, depth: number): string {

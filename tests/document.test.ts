@@ -329,3 +329,34 @@ describe("inline-aware wrapping", () => {
     expect(rendered[1]?.trimStart()).not.toContain("•");
   });
 });
+
+describe("nested emphasis wrapping", () => {
+  const strip = (text: string) =>
+    text
+      .replaceAll("\x1b", "")
+      .replace(/\]8;;.*?\\/g, "")
+      .replace(/\[[0-9;]*m/g, "");
+
+  it("renders bold containing italic without leaking markers across wrapped lines", () => {
+    const doc = buildDocument("A **bold *ital* end** tail", 12, [], { imageRows: 0 });
+    expect(doc.length).toBeGreaterThan(1);
+    for (const line of doc) {
+      const rendered = strip(renderLine(line.text, { style: line.style, links: [] }));
+      expect(rendered).not.toContain("*");
+    }
+    const visible = doc
+      .map((line) => strip(renderLine(line.text, { style: line.style, links: [] })))
+      .join(" ");
+    expect(visible).toContain("A bold ital end tail");
+  });
+
+  it("renders triple emphasis and wraps it in balanced markers", () => {
+    const doc = buildDocument("A ***bold italic*** tail", 10, [], { imageRows: 0 });
+    for (const line of doc) {
+      const rendered = renderLine(line.text, { style: line.style, links: [] });
+      expect(strip(rendered)).not.toContain("*");
+    }
+    const styled = doc.map((line) => renderLine(line.text, { style: line.style, links: [] }));
+    expect(styled.some((line) => line.includes("\x1b[1m") && line.includes("\x1b[3m"))).toBe(true);
+  });
+});

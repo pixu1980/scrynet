@@ -140,14 +140,44 @@ function prepare(text: string, style: DocStyle): Prepared {
   return { base: BASE_SGR[style], prefix: null, body: text };
 }
 
+function emphasisSgr(strong: boolean, em: boolean): { open: string; close: string } {
+  const open = `${strong ? "\x1b[1m" : ""}${em ? "\x1b[3m" : ""}`;
+  const close = `${em ? "\x1b[23m" : ""}${strong ? "\x1b[22m" : ""}`;
+  return { open, close };
+}
+
+function applyStarRun(
+  count: number,
+  strong: boolean,
+  em: boolean,
+): { strong: boolean; em: boolean } {
+  if (count >= 3) {
+    if (strong && em) {
+      return { strong: false, em: false };
+    }
+    if (!strong && !em) {
+      return { strong: true, em: true };
+    }
+    return { strong: !strong, em: !em };
+  }
+  if (count === 2) {
+    return { strong: !strong, em };
+  }
+  return { strong, em: !em };
+}
+
 function tokenize(body: string, linksByIndex: Map<number, PageLink>): Token[] {
   const tokens: Token[] = [];
+  let strong = false;
+  let em = false;
   let plain = "";
-  const flush = () => {
-    if (plain.length > 0) {
-      tokens.push(token(plain, "", "", null, null));
-      plain = "";
+  const flushPlain = () => {
+    if (plain.length === 0) {
+      return;
     }
+    const { open, close } = emphasisSgr(strong, em);
+    tokens.push(token(plain, open, close, null, null));
+    plain = "";
   };
   let index = 0;
   while (index < body.length) {
@@ -158,8 +188,17 @@ function tokenize(body: string, linksByIndex: Map<number, PageLink>): Token[] {
       const link = linksByIndex.get(linkNumber);
       const href = link === undefined ? null : safeUrl(link.url);
       if (href !== null) {
-        flush();
-        tokens.push(token(reference[1] ?? "", LINK_OPEN, LINK_CLOSE, href, linkNumber));
+        flushPlain();
+        const emphasis = emphasisSgr(strong, em);
+        tokens.push(
+          token(
+            reference[1] ?? "",
+            emphasis.open + LINK_OPEN,
+            LINK_CLOSE + emphasis.close,
+            href,
+            linkNumber,
+          ),
+        );
         index += reference[0].length;
         continue;
       }
@@ -168,52 +207,80 @@ function tokenize(body: string, linksByIndex: Map<number, PageLink>): Token[] {
     if (inlineLink !== null) {
       const href = safeUrl(inlineLink[2] ?? "");
       if (href !== null) {
-        flush();
-        tokens.push(token(inlineLink[1] ?? "", LINK_OPEN, LINK_CLOSE, href, null));
+        flushPlain();
+        const emphasis = emphasisSgr(strong, em);
+        tokens.push(
+          token(
+            inlineLink[1] ?? "",
+            emphasis.open + LINK_OPEN,
+            LINK_CLOSE + emphasis.close,
+            href,
+            null,
+          ),
+        );
         index += inlineLink[0].length;
         continue;
       }
     }
+    if (rest.startsWith("`")) {
+      const closeIndex = rest.indexOf("`", 1);
+      if (closeIndex > 0) {
+        flushPlain();
+        const emphasis = emphasisSgr(strong, em);
+        tokens.push(
+          token(
+            rest.slice(1, closeIndex),
+            emphasis.open + REF_OPEN,
+            REF_CLOSE + emphasis.close,
+            null,
+            null,
+          ),
+        );
+        index += closeIndex + 1;
+        continue;
+      }
+    }
+    if (rest.startsWith("*")) {
+      flushPlain();
+      let count = 0;
+      while ((rest[count] ?? "") === "*") {
+        count += 1;
+      }
+      const next = applyStarRun(count, strong, em);
+      strong = next.strong;
+      em = next.em;
+      index += count;
+      continue;
+    }
     const plainLink = /^\[([^\]]+)\]\(([^\s)]+)\)/.exec(rest);
     if (plainLink !== null) {
-      flush();
-      tokens.push(token(plainLink[1] ?? "", "", "", null, null));
+      flushPlain();
+      const emphasis = emphasisSgr(strong, em);
+      tokens.push(token(plainLink[1] ?? "", emphasis.open, emphasis.close, null, null));
       index += plainLink[0].length;
       continue;
     }
     const rawImage = /^!\[([^\]]*)\]\([^)]+\)/.exec(rest);
     if (rawImage !== null) {
-      flush();
+      flushPlain();
       const alt = rawImage[1] ?? "";
-      tokens.push(token(alt.length > 0 ? `[image: ${alt}]` : "[image]", "", "", null, null));
+      const emphasis = emphasisSgr(strong, em);
+      tokens.push(
+        token(
+          alt.length > 0 ? `[image: ${alt}]` : "[image]",
+          emphasis.open,
+          emphasis.close,
+          null,
+          null,
+        ),
+      );
       index += rawImage[0].length;
       continue;
     }
-    const bold = /^\*\*([^*]+)\*\*/.exec(rest);
-    if (bold !== null) {
-      flush();
-      tokens.push(token(bold[1] ?? "", "\x1b[1m", "\x1b[22m", null, null));
-      index += bold[0].length;
-      continue;
-    }
-    const italic = /^\*([^*]+)\*/.exec(rest);
-    if (italic !== null) {
-      flush();
-      tokens.push(token(italic[1] ?? "", "\x1b[3m", "\x1b[23m", null, null));
-      index += italic[0].length;
-      continue;
-    }
-    const code = /^`([^`]+)`/.exec(rest);
-    if (code !== null) {
-      flush();
-      tokens.push(token(code[1] ?? "", REF_OPEN, REF_CLOSE, null, null));
-      index += code[0].length;
-      continue;
-    }
-    plain += body[index] ?? "";
+    plain += rest[0] ?? "";
     index += 1;
   }
-  flush();
+  flushPlain();
   return tokens;
 }
 

@@ -110,8 +110,11 @@ export function wrapText(text: string, width: number): string[] {
 
 interface InlineChunk {
   readonly text: string;
-  readonly open: string;
-  readonly close: string;
+  readonly strong: boolean;
+  readonly em: boolean;
+  readonly code: boolean;
+  readonly linkOpen: string;
+  readonly linkClose: string;
 }
 
 interface InlineAtom {
@@ -119,88 +122,126 @@ interface InlineAtom {
   readonly visibleLength: number;
 }
 
-interface InlineMatch {
-  readonly visible: string;
-  readonly open: string;
-  readonly close: string;
-  readonly length: number;
+function applyStarRunDoc(
+  count: number,
+  strong: boolean,
+  em: boolean,
+): { strong: boolean; em: boolean } {
+  if (count >= 3) {
+    if (!strong && !em) {
+      return { strong: true, em: true };
+    }
+    if (strong && em) {
+      return { strong: false, em: false };
+    }
+    return { strong: !strong, em: !em };
+  }
+  if (count === 2) {
+    return { strong: !strong, em };
+  }
+  return { strong, em: !em };
 }
 
-function matchInlineAt(rest: string): InlineMatch | null {
-  const ref = /^\[([^\]]+)\]\[(\d+)\]/.exec(rest);
-  if (ref !== null) {
-    return {
-      visible: ref[1] ?? "",
-      open: "[",
-      close: `][${ref[2]}]`,
-      length: ref[0].length,
-    };
-  }
-  const inlineLink = /^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/.exec(rest);
-  if (inlineLink !== null) {
-    return {
-      visible: inlineLink[1] ?? "",
-      open: "[",
-      close: `](${inlineLink[2]})`,
-      length: inlineLink[0].length,
-    };
-  }
-  const bold = /^\*\*([^*]+)\*\*/.exec(rest);
-  if (bold !== null) {
-    return { visible: bold[1] ?? "", open: "**", close: "**", length: bold[0].length };
-  }
-  const italic = /^\*([^*]+)\*/.exec(rest);
-  if (italic !== null) {
-    return { visible: italic[1] ?? "", open: "*", close: "*", length: italic[0].length };
-  }
-  const code = /^`([^`]+)`/.exec(rest);
-  if (code !== null) {
-    return { visible: code[1] ?? "", open: "`", close: "`", length: code[0].length };
-  }
-  return null;
+function sameStyle(a: InlineChunk, b: InlineChunk): boolean {
+  return (
+    a.strong === b.strong &&
+    a.em === b.em &&
+    a.code === b.code &&
+    a.linkOpen === b.linkOpen &&
+    a.linkClose === b.linkClose
+  );
 }
 
 function splitInlineWords(body: string): InlineAtom[] {
   const words: InlineAtom[] = [];
   let chunks: InlineChunk[] = [];
-  const flushWord = () => {
+  let strong = false;
+  let em = false;
+  const appendChunk = (text: string, linkOpen: string, linkClose: string, code = false): void => {
+    if (text.length === 0) {
+      return;
+    }
+    const last = chunks[chunks.length - 1];
+    if (
+      last !== undefined &&
+      last.strong === strong &&
+      last.em === em &&
+      last.code === code &&
+      last.linkOpen === linkOpen &&
+      last.linkClose === linkClose
+    ) {
+      chunks[chunks.length - 1] = { ...last, text: last.text + text };
+      return;
+    }
+    chunks.push({ text, strong, em, code, linkOpen, linkClose });
+  };
+  const flushWord = (): void => {
     if (chunks.length > 0) {
       const visibleLength = chunks.reduce((sum, chunk) => sum + chunk.text.length, 0);
       words.push({ chunks, visibleLength });
       chunks = [];
     }
   };
-  let index = 0;
-  while (index < body.length) {
-    const rest = body.slice(index);
-    const match = matchInlineAt(rest);
-    const text = match === null ? (rest[0] ?? "") : match.visible;
-    const open = match === null ? "" : match.open;
-    const close = match === null ? "" : match.close;
-    const consumed = match === null ? 1 : match.length;
-    let current = "";
-    const pushChunk = () => {
-      if (current.length === 0) {
-        return;
+  const feedVisible = (text: string, linkOpen = "", linkClose = "", code = false): void => {
+    let buffer = "";
+    const flushBuffer = () => {
+      if (buffer.length > 0) {
+        appendChunk(buffer, linkOpen, linkClose, code);
+        buffer = "";
       }
-      const last = chunks[chunks.length - 1];
-      if (last !== undefined && last.open === open && last.close === close) {
-        chunks[chunks.length - 1] = { text: last.text + current, open, close };
-      } else {
-        chunks.push({ text: current, open, close });
-      }
-      current = "";
     };
     for (const char of text) {
       if (/\s/.test(char)) {
-        pushChunk();
+        flushBuffer();
         flushWord();
       } else {
-        current += char;
+        buffer += char;
       }
     }
-    pushChunk();
-    index += consumed;
+    flushBuffer();
+  };
+
+  let index = 0;
+  while (index < body.length) {
+    const rest = body.slice(index);
+    const reference = /^\[([^\]]+)\]\[(\d+)\]/.exec(rest);
+    if (reference !== null) {
+      feedVisible(reference[1] ?? "", "[", `][${reference[2]}]`);
+      index += reference[0].length;
+      continue;
+    }
+    const inlineLink = /^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/.exec(rest);
+    if (inlineLink !== null) {
+      feedVisible(inlineLink[1] ?? "", "[", `](${inlineLink[2]})`);
+      index += inlineLink[0].length;
+      continue;
+    }
+    if (rest.startsWith("`")) {
+      const closeIndex = rest.indexOf("`", 1);
+      if (closeIndex > 0) {
+        feedVisible(rest.slice(1, closeIndex), "", "", true);
+        index += closeIndex + 1;
+        continue;
+      }
+    }
+    if (rest.startsWith("*")) {
+      let count = 0;
+      while ((rest[count] ?? "") === "*") {
+        count += 1;
+      }
+      const next = applyStarRunDoc(count, strong, em);
+      strong = next.strong;
+      em = next.em;
+      index += count;
+      continue;
+    }
+    const char = rest[0] ?? "";
+    if (/\s/.test(char)) {
+      flushWord();
+    } else {
+      appendChunk(char, "", "");
+    }
+    index += 1;
   }
   flushWord();
   return words;
@@ -210,47 +251,37 @@ function serializeInlineChunks(chunks: readonly InlineChunk[]): string {
   let out = "";
   let index = 0;
   while (index < chunks.length) {
-    const chunk = chunks[index];
-    if (chunk === undefined) {
+    const first = chunks[index];
+    if (first === undefined) {
       break;
-    }
-    if (chunk.open === "" && chunk.close === "") {
-      out += chunk.text;
-      index += 1;
-      continue;
     }
     let text = "";
     let next = index;
     while (next < chunks.length) {
       const candidate = chunks[next];
-      if (candidate === undefined) {
+      if (candidate === undefined || !sameStyle(candidate, first)) {
         break;
       }
-      if (candidate.open === chunk.open && candidate.close === chunk.close) {
-        text += candidate.text;
-        next += 1;
-        continue;
-      }
-      if (candidate.open === "" && candidate.close === "" && candidate.text === " ") {
-        const after = chunks[next + 1];
-        if (after !== undefined && after.open === chunk.open && after.close === chunk.close) {
-          text += " ";
-          next += 1;
-          continue;
-        }
-      }
-      break;
+      text += candidate.text;
+      next += 1;
     }
-    out += `${chunk.open}${text}${chunk.close}`;
+    const open = `${first.strong ? "**" : ""}${first.em ? "*" : ""}${first.code ? "`" : ""}${first.linkOpen}`;
+    const close = `${first.linkClose}${first.code ? "`" : ""}${first.em ? "*" : ""}${first.strong ? "**" : ""}`;
+    out += `${open}${text}${close}`;
     index = next;
   }
   return out;
 }
 
+function blankChunk(text: string): InlineChunk {
+  return { text, strong: false, em: false, code: false, linkOpen: "", linkClose: "" };
+}
+
 /**
  * Inline-aware markdown wrap: wraps on visible text width (markers do not
  * count) and re-emits balanced markers (`**`, `*`, backticks, link refs) on
- * every line, so links and emphasis survive wrapping without leaking syntax.
+ * every line, including nested emphasis, so links and styles survive wrapping
+ * without leaking syntax.
  */
 function wrapInline(text: string, width: number): string[] {
   const limit = Math.max(4, width);
@@ -266,7 +297,6 @@ function wrapInline(text: string, width: number): string[] {
   const lines: string[] = [];
   let lineChunks: InlineChunk[] = [];
   let lineLength = 0;
-  const spaceChunk: InlineChunk = { text: " ", open: "", close: "" };
   const capacity = () =>
     Math.max(1, limit - (lines.length === 0 ? firstPrefix.length : continuePrefix.length));
   const hasWord = () => lineChunks.length > 0;
@@ -276,11 +306,21 @@ function wrapInline(text: string, width: number): string[] {
     lineChunks = [];
     lineLength = 0;
   };
+  const appendSpace = (nextFirst: InlineChunk | undefined): void => {
+    const previous = lineChunks[lineChunks.length - 1];
+    const space =
+      previous !== undefined && nextFirst !== undefined && sameStyle(previous, nextFirst)
+        ? { ...nextFirst, text: " " }
+        : blankChunk(" ");
+    lineChunks.push(space);
+    lineLength += 1;
+  };
   for (const word of words) {
     const cap = capacity();
     if (hasWord() && lineLength + 1 + word.visibleLength <= cap) {
-      lineChunks.push(spaceChunk, ...word.chunks);
-      lineLength += 1 + word.visibleLength;
+      appendSpace(word.chunks[0]);
+      lineChunks.push(...word.chunks);
+      lineLength += word.visibleLength;
       continue;
     }
     if (hasWord()) {
@@ -306,12 +346,7 @@ function wrapInline(text: string, width: number): string[] {
         const remaining = chunk.text.slice(offset);
         const take = Math.min(remaining.length, remainingCap - taken);
         if (take > 0) {
-          const piece: InlineChunk = {
-            text: remaining.slice(0, take),
-            open: chunk.open,
-            close: chunk.close,
-          };
-          lineChunks.push(piece);
+          lineChunks.push({ ...chunk, text: remaining.slice(0, take) });
           taken += take;
           lineLength += take;
           offset += take;
