@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   frameString,
+  imagePaintDecision,
   imageSignature,
   nextFrame,
   supportsKittyKeyboard,
@@ -115,5 +116,32 @@ describe("frameString image persistence", () => {
     expect(imageSignature(a)).toBe("1:3:\x1b_Gimg\x1b\\");
     expect(imageSignature([{ text: "a", image: null }])).toBe("");
     expect(imageSignature(a)).not.toBe(imageSignature([{ text: "a", image: null }]));
+  });
+});
+
+describe("imagePaintDecision", () => {
+  const withImage = [{ text: "", image: "\x1b_Gimg\x1b\\", col: 3 }];
+  const noImage = [{ text: "plain", image: null }];
+
+  it("clears old images when the next page has none", () => {
+    const decision = imagePaintDecision(noImage, imageSignature(withImage), true);
+    expect(decision).toEqual({ signature: "", drawImages: true, clear: true });
+  });
+
+  it("keeps persistent images when the signature is unchanged", () => {
+    const decision = imagePaintDecision(withImage, imageSignature(withImage), true);
+    expect(decision.drawImages).toBe(false);
+    expect(decision.clear).toBe(false);
+  });
+
+  it("does not clear when there were never any images on screen", () => {
+    const decision = imagePaintDecision(noImage, "", false);
+    expect(decision).toEqual({ signature: "", drawImages: false, clear: false });
+  });
+
+  it("draws new images without clearing when old screen was empty", () => {
+    const decision = imagePaintDecision(withImage, "", false);
+    expect(decision.drawImages).toBe(true);
+    expect(decision.clear).toBe(true);
   });
 });

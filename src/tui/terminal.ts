@@ -32,6 +32,32 @@ export function imageSignature(rows: readonly ScreenRow[]): string {
   return parts.join("|");
 }
 
+export interface ImagePaintDecision {
+  readonly signature: string;
+  readonly drawImages: boolean;
+  readonly clear: boolean;
+}
+
+/**
+ * Decide whether to clear/repaint images for the next frame. Clearing must
+ * happen whenever old images could still be on screen, even if the new page
+ * has none.
+ */
+export function imagePaintDecision(
+  rows: readonly ScreenRow[],
+  lastSignature: string,
+  hadImagesOnScreen: boolean,
+): ImagePaintDecision {
+  const signature = imageSignature(rows);
+  const drawImages = signature !== lastSignature;
+  const hasImages = rows.some((row) => row.image !== null);
+  return {
+    signature,
+    drawImages,
+    clear: drawImages && (hasImages || hadImagesOnScreen),
+  };
+}
+
 /** Frame-change guard: skip identical repaints (e.g. wheel at scroll end). */
 export function nextFrame(
   previous: string,
@@ -110,6 +136,7 @@ export function runTerminal(app: App): Promise<void> {
     let painting = false;
     let lastFrame = "";
     let lastImageSig = "";
+    let imagesOnScreen = false;
 
     const finish = () => {
       if (done) {
@@ -132,14 +159,13 @@ export function runTerminal(app: App): Promise<void> {
         return;
       }
       const rows = app.render();
-      const signature = imageSignature(rows);
-      const drawImages = signature !== lastImageSig;
-      if (drawImages) {
-        lastImageSig = signature;
+      const decision = imagePaintDecision(rows, lastImageSig, imagesOnScreen);
+      if (decision.drawImages) {
+        lastImageSig = decision.signature;
       }
-      const hasImages = rows.some((row) => row.image !== null);
+      imagesOnScreen = rows.some((row) => row.image !== null);
       const candidate = syncFrame(
-        frameString(rows, cols, hasImages && drawImages ? clearImages : "", drawImages),
+        frameString(rows, cols, decision.clear ? clearImages : "", decision.drawImages),
       );
       const { frame, changed } = nextFrame(lastFrame, candidate);
       if (!changed) {

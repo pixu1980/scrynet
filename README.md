@@ -122,7 +122,10 @@ Requires Node 22+ and an interactive terminal (TTY) for browsing.
    update (`CSI ?2026h/l`) so images do not flicker while scrolling; identical
    frames are skipped (wheel at the scroll end repaints nothing), unchanged
    image rows are left untouched (signature check: selection or text repaint
-   does not clear/re-emit images, so nothing jumps while dragging), navigation
+   does not clear/re-emit images, so nothing jumps while dragging); when the
+   image signature changes — including navigating to a page with no images —
+   a clear-all is sent before repainting, so old images never stick across
+   pages, navigation
    shows a loading spinner with the pending URL in the top bar, and the
    kitty keyboard protocol is enabled on supporting terminals so `Cmd-C`/
    `Cmd-V` arrive as keys, along with bracketed paste (`CSI ?2004h`).
