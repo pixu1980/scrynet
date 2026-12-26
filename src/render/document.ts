@@ -105,6 +105,93 @@ export function wrapText(text: string, width: number): string[] {
   return lines;
 }
 
+interface InlineState {
+  strong: boolean;
+  em: boolean;
+  code: boolean;
+}
+
+function scanInlineState(text: string, start: InlineState): InlineState {
+  const state = { ...start };
+  let index = 0;
+  while (index < text.length) {
+    const char = text[index] ?? "";
+    if (state.code) {
+      if (char === "`") {
+        state.code = false;
+      }
+      index += 1;
+      continue;
+    }
+    if (char === "`") {
+      state.code = true;
+      index += 1;
+      continue;
+    }
+    if (char === "*") {
+      if ((text[index + 1] ?? "") === "*") {
+        state.strong = !state.strong;
+        index += 2;
+        continue;
+      }
+      state.em = !state.em;
+      index += 1;
+      continue;
+    }
+    index += 1;
+  }
+  return state;
+}
+
+function inlineOpens(state: InlineState): string {
+  if (state.code) {
+    return "`";
+  }
+  let out = "";
+  if (state.strong) {
+    out += "**";
+  }
+  if (state.em) {
+    out += "*";
+  }
+  return out;
+}
+
+function inlineCloses(state: InlineState): string {
+  if (state.code) {
+    return "`";
+  }
+  let out = "";
+  if (state.em) {
+    out += "*";
+  }
+  if (state.strong) {
+    out += "**";
+  }
+  return out;
+}
+
+/**
+ * Word-wrap markdown while keeping emphasis markers (`*`, `**`, backticks)
+ * balanced on every wrapped line: each line closes carried spans and reopens
+ * them on the next one, so the renderer styles them instead of leaking markers.
+ */
+function wrapWithEmphasis(text: string, width: number): string[] {
+  const pieces = wrapText(text, width);
+  if (pieces.length <= 1) {
+    return pieces;
+  }
+  const out: string[] = [];
+  let carried: InlineState = { strong: false, em: false, code: false };
+  for (const piece of pieces) {
+    const open = inlineOpens(carried);
+    const end = scanInlineState(piece, carried);
+    out.push(`${open}${piece}${inlineCloses(end)}`);
+    carried = end;
+  }
+  return out;
+}
+
 function styleOf(line: string, inLinks: boolean): DocStyle {
   if (/^#{1,6} /.test(line)) {
     return "heading";
@@ -147,7 +234,7 @@ export function buildDocument(
   const sideState: { current: { cols: number; remaining: number } | null } = { current: null };
 
   const emitPlain = (text: string, style: DocStyle): void => {
-    for (const piece of wrapText(text, width)) {
+    for (const piece of wrapWithEmphasis(text, width)) {
       lines.push({ text: piece, style, image: null });
     }
   };
@@ -160,7 +247,7 @@ export function buildDocument(
     }
     const narrow = Math.max(10, width - current.cols - 2);
     const prefix = " ".repeat(current.cols + 2);
-    const pieces = wrapText(text, narrow);
+    const pieces = wrapWithEmphasis(text, narrow);
     const take = Math.min(current.remaining, pieces.length);
     for (let i = 0; i < take; i += 1) {
       lines.push({ text: `${prefix}${pieces[i] ?? ""}`, style, image: null });

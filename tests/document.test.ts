@@ -6,6 +6,7 @@ import {
   IMAGE_ROWS,
   wrapText,
 } from "../src/render/document.js";
+import { renderLine } from "../src/render/style.js";
 
 describe("wrapText", () => {
   it("leaves short lines unchanged", () => {
@@ -214,5 +215,43 @@ describe("degraded images and bracket remnants", () => {
     });
     expect(doc.some((line) => line.text.trim() === "[")).toBe(false);
     expect(doc.some((line) => line.text.includes("Commenti"))).toBe(true);
+  });
+});
+
+describe("emphasis across wrapped lines", () => {
+  it("keeps italic markers balanced across wrapped quote lines and hides them when rendered", () => {
+    const markdown = `> *"Prevediamo di completare le mitigazioni pianificate entro la fine del 2027, concentrandoci immediatamente su sistemi e prodotti critici"*.`;
+    const doc = buildDocument(markdown, 40, []);
+    expect(doc.length).toBeGreaterThan(1);
+    // Markers stay in the document under the hood
+    expect(doc.some((line) => line.text.includes("*"))).toBe(true);
+    for (const line of doc) {
+      const rendered = renderLine(line.text, { style: line.style, links: [] });
+      expect(rendered).not.toContain("*");
+      expect(rendered).toContain("\x1b[3m");
+    }
+    const plain = doc
+      .map((line) => renderLine(line.text, { style: line.style, links: [] }))
+      .join("\n");
+    expect(plain).not.toContain("*");
+  });
+
+  it("rebalances bold spans split across lines", () => {
+    const doc = buildDocument("**parola forte molto lunga che va a capo di sicuro**", 20, []);
+    expect(doc.length).toBeGreaterThan(1);
+    for (const line of doc) {
+      const rendered = renderLine(line.text, { style: line.style, links: [] });
+      expect(rendered).not.toContain("*");
+      expect(rendered).toContain("\x1b[1m");
+    }
+  });
+
+  it("rebalances inline code spans split across lines", () => {
+    const doc = buildDocument("testo `codice lungo che viene spezzato` fine", 18, []);
+    expect(doc.length).toBeGreaterThan(1);
+    for (const line of doc) {
+      const rendered = renderLine(line.text, { style: line.style, links: [] });
+      expect(rendered).not.toContain("`");
+    }
   });
 });
