@@ -119,6 +119,14 @@ export function extractPage(
   pruneBoilerplate(document);
   stripElements(document, selectors);
 
+  const prunedRootText = (document.documentElement?.textContent ?? "").replace(/\s+/g, " ").trim();
+  const prunedLength = prunedRootText.length;
+  const prunedLinks = document.querySelectorAll("a[href]").length;
+  const paragraphLength = Array.from(document.querySelectorAll("p")).reduce(
+    (total, paragraph) => total + (paragraph.textContent ?? "").trim().length,
+    0,
+  );
+
   let contentHtml = "";
   let title = "";
   let text = "";
@@ -134,11 +142,40 @@ export function extractPage(
     contentHtml = "";
   }
 
-  if (contentHtml.length === 0 || text.length === 0) {
+  // Portal/listing pages (div-soup feeds, few paragraphs, many links) make
+  // Readability keep only one featured block. Detect the low coverage and
+  // fall back to the pruned main container so every feed card survives.
+  const articleLength = text.replace(/\s+/g, " ").trim().length;
+  const listingLike =
+    prunedLength > 0 &&
+    prunedLinks >= 12 &&
+    paragraphLength < prunedLength * 0.25 &&
+    articleLength < prunedLength * 0.5;
+
+  if (contentHtml.length === 0 || text.length === 0 || listingLike) {
     const body = document.documentElement === null ? null : document.body;
-    contentHtml = body?.innerHTML ?? "";
-    text = (body?.textContent ?? "").trim();
-    title = documentTitle;
+    let root: Element | null = body;
+    if (body !== null) {
+      const bodyTextLength = (body.textContent ?? "").replace(/\s+/g, " ").trim().length;
+      const candidates = ["main", "[role='main']", "#main", "#content", "#maincontent"];
+      for (const selector of candidates) {
+        const candidate = document.querySelector(selector);
+        if (candidate === null) {
+          continue;
+        }
+        const candidateLinks = candidate.querySelectorAll("a[href]").length;
+        const candidateTextLength = (candidate.textContent ?? "")
+          .replace(/\s+/g, " ")
+          .trim().length;
+        if (candidateLinks >= prunedLinks * 0.7 && candidateTextLength >= bodyTextLength * 0.7) {
+          root = candidate;
+          break;
+        }
+      }
+    }
+    contentHtml = root?.innerHTML ?? "";
+    text = (root?.textContent ?? "").trim();
+    title = documentTitle.length > 0 ? documentTitle : firstHeading(document);
   }
 
   let links: PageLink[] = [];

@@ -158,3 +158,44 @@ describe("css-tricks style homepage boilerplate", () => {
     expect(text).not.toContain("Direct link to the article");
   });
 });
+
+describe("portal listing fallback", () => {
+  const newsItems = Array.from(
+    { length: 14 },
+    (_, i) =>
+      `<div class="news-item"><a href="https://ex.com/n${i}">Titolo notizia numero ${i}</a></div>`,
+  ).join("");
+
+  it("keeps the whole pruned main container when readability drops most of a listing page", () => {
+    const html = `<html><head><title>Portal Test</title></head><body>
+      <div id="header"><ul class="menu"><li>HOME</li></ul></div>
+      <div id="main">
+        <div class="highlight"><div class="card"><a href="https://ex.com/h1">In evidenza uno</a><div>Abstract breve uno</div></div><div class="card"><a href="https://ex.com/h2">In evidenza due</a></div></div>
+        <div class="news-list">${newsItems}</div>
+      </div>
+    </body></html>`;
+    const page = extractPage(html, "https://ex.com/", BUILTIN_BLOCKLIST);
+    expect(page.title).toBe("Portal Test");
+    expect(page.text).toContain("In evidenza uno");
+    expect(page.text).toContain("Titolo notizia numero 0");
+    expect(page.text).toContain("Titolo notizia numero 13");
+    expect(page.links.length).toBeGreaterThanOrEqual(14);
+    expect(page.text).not.toContain("HOME");
+  });
+
+  it("does not pull in sidebar links on normal article pages", () => {
+    const paragraphs = Array.from(
+      { length: 6 },
+      (_, i) =>
+        `<p>Paragrafo di articolo numero ${i} con abbastanza testo per dominare la pagina e convincere l'estrattore a tenere solo questo contenuto principale.</p>`,
+    ).join("");
+    const sidebar = Array.from({ length: 14 }, (_, i) => `<li>Sidebar item ${i}</li>`).join("");
+    const html = `<html><head><title>Articolo</title></head><body>
+      <article>${paragraphs}</article>
+      <div class="related-links"><ul>${sidebar}</ul></div>
+    </body></html>`;
+    const page = extractPage(html, "https://ex.com/art", BUILTIN_BLOCKLIST);
+    expect(page.text).toContain("Paragrafo di articolo numero 0");
+    expect(page.text).not.toContain("Sidebar item");
+  });
+});

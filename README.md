@@ -60,7 +60,12 @@ Requires Node 22+ and an interactive terminal (TTY) for browsing.
    sites no longer produce mojibake). Image-only thumbnail links whose alt
    text is headline-length are dropped; decorative `alt=""` and SVG images
    are skipped, so div-soup portals (e.g. hwupgrade.it) render as compact
-   link cards instead of menus and empty image blocks. Additional tokens cover
+   link cards instead of menus and empty image blocks. When Readability keeps
+   only a fraction of a listing page (paragraphs < 25% of pruned text, ≥12
+   links, extracted text < 50% of pruned text — e.g. hwupgrade.it), extraction
+   falls back to the pruned main container (`main`, `[role=main]`, `#main`,
+   `#content`) so all feed cards survive instead of only the featured block.
+   Additional tokens cover
    author directories (`author-grid`), leaderboards, sponsored cards,
    screen-reader duplicates and hidden overlays; `<time>` metadata is cleaned
    ("Article on Nov 18, 2026" → "Nov 18, 2026") and feed headings keep their
