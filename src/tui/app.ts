@@ -1490,9 +1490,6 @@ export class App {
       left = " bookmarks — 1-9 open, esc close";
     } else if (this.modeValue === "help") {
       left = " help — any key closes";
-    } else if (this.loadingValue) {
-      const glyph = SPINNER[this.spinnerIndex % SPINNER.length] ?? "⠋";
-      left = ` ${glyph} Loading ${this.loadingUrl}…`;
     } else if (this.message.length > 0) {
       left = ` ${this.message}`;
     } else {
@@ -1519,6 +1516,9 @@ export class App {
     if (this.modeValue === "address") {
       const shown = this.addressSelectAll ? `\x1b[7m${this.inputValue}\x1b[27m` : this.inputValue;
       rest = `> ${shown}█  ${counter}`;
+    } else if (this.loadingValue) {
+      const glyph = SPINNER[this.spinnerIndex % SPINNER.length] ?? "⠋";
+      rest = `\x1b[1m${glyph} Loading\x1b[22m \x1b[2m${this.loadingUrl}\x1b[22m  ${counter}`;
     } else {
       const label = tab.url.length > 0 ? tab.url : "about:blank";
       const url = this.modeValue === "normal" ? `\x1b[1m${label}\x1b[22m` : label;

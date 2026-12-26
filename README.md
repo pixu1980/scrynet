@@ -30,7 +30,7 @@ Requires Node 22+ and an interactive terminal (TTY) for browsing.
 | `/` | search in page (`Enter` confirm, `n`/`N` next/prev) |
 | `j` `k` `d` `u` `g` `G` | scroll line / page / top / bottom |
 | `b` `f` | back / forward |
-| `Ctrl-R` | reload current page (status bar shows `⠋ Loading <url>…` with a spinner while fetching) |
+| `Ctrl-R` | reload current page (the top URL bar shows `⠋ Loading <url>` with a spinner while fetching) |
 | `Space` `d` `u` | page down / page up |
 | `m` | toggle bookmark |
 | `v` | bookmarks list (`1-9` opens, `Esc` closes) |
@@ -109,7 +109,7 @@ Requires Node 22+ and an interactive terminal (TTY) for browsing.
    picture or press `Esc` to close. Frames are wrapped in a synchronized
    update (`CSI ?2026h/l`) so images do not flicker while scrolling; identical
    frames are skipped (wheel at the scroll end repaints nothing), navigation
-   shows a loading spinner, and the
+   shows a loading spinner with the pending URL in the top bar, and the
    kitty keyboard protocol is enabled on supporting terminals so `Cmd-C`/
    `Cmd-V` arrive as keys, along with bracketed paste (`CSI ?2004h`).
 5. **State** — XDG directories:
