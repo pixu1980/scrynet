@@ -2,7 +2,7 @@ class Scrynet < Formula
   desc "Terminal browser that fetches pages as clean, tracker-free markdown"
   homepage "https://pixu1980.github.io/scrynet/"
   url "https://github.com/pixu1980/scrynet/releases/download/v0.1.0/scrynet-0.1.0.tar.gz"
-  sha256 "02ed8217e57a97d0cb4a12059a2be0da753be67d3a59ba84527f39f98466e43f"
+  sha256 "b5115636b33f56df83f34232cc39004d8ce604551ffc0274718fa3cb2344dd86"
   license "MIT"
 
   depends_on "node"
@@ -11,7 +11,7 @@ class Scrynet < Formula
     libexec.install Dir["*"]
     (bin/"scrynet").write <<~EOS
       #!/bin/bash
-      exec "#{formula_opt_bin("node")}/node" "#{libexec}/dist/src/index.js" "$@"
+      exec "#{HOMEBREW_PREFIX}/opt/node/bin/node" "#{libexec}/dist/src/index.js" "$@"
     EOS
     chmod 0755, bin/"scrynet"
   end
