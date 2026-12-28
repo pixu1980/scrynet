@@ -551,3 +551,31 @@ describe("document tables", () => {
     expect(doc.some((line) => line.text.includes("────"))).toBe(false);
   });
 });
+
+describe("consecutive side images", () => {
+  it("reserves full rows for each image so doc rows never overlap", () => {
+    const images = [0, 1, 2, 3].map((index) => ({
+      index: index + 1,
+      alt: `Photo ${index}`,
+      url: `https://ex.com/p${index}.jpeg`,
+    }));
+    const boxes = new Map(images.map((image) => [image.url, { cols: 25, rows: 7 }] as const));
+    const markdown = images
+      .map((image, index) => `[![${image.alt}](${image.url})][${index + 1}]`)
+      .join("\n");
+    const doc = buildDocument(markdown, 80, images, { imageBoxes: boxes });
+    const anchors = doc
+      .map((line, index) => (line.sideImage === undefined ? -1 : index))
+      .filter((index) => index >= 0);
+    expect(anchors).toEqual([0, 7, 14, 21]);
+    for (const index of anchors) {
+      expect(doc[index]?.sideImage?.rows).toBe(7);
+    }
+    expect(doc).toHaveLength(28);
+    for (const line of doc) {
+      if (line.sideImage === undefined) {
+        expect(line.image).toBeNull();
+      }
+    }
+  });
+});

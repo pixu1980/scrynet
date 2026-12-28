@@ -17,7 +17,7 @@ export function stripElements(document: Document, selectors: readonly string[]):
 }
 
 const NOISE_CLASS_PATTERN =
-  /(^|[-_ ])(header|menu|submenu|tagmenu|linksubmenu|linkmenu|voci|mobile-menu|mobile-menu-item|nav|navbar|navigation|breadcrumb|breadcrumbs|sidebar|widget|banner\w*|promo\w*|spon\w*|advert\w*|ads?|cookie|consent|newsletter|subscribe|social|share|search|popup|modal|overlay|tags?|trend|trends|fancy\w*|download-item|thumb\w*|img-wrapper|skiplink|skip-link|screen-reader-text|jetpack\w*|author-grid|leaderboard\w*|is-hidden)(\d|[-_ ]|$)/;
+  /(^|[-_ ])(header|menu|submenu|tagmenu|linksubmenu|linkmenu|voci|mobile-menu|mobile-menu-item|nav|navbar|navigation|breadcrumb|breadcrumbs|sidebar|widget|banner\w*|promo\w*|spon\w*|advert\w*|ads?|cookie|consent|newsletter|subscribe|social|share|search|popup|modal|overlay|tags?|label-evidenza|trend|trends|fancy\w*|download-item|thumb\w*|img-wrapper|skiplink|skip-link|screen-reader-text|jetpack\w*|author-grid|leaderboard\w*|is-hidden)(\d|[-_ ]|$)/;
 
 const NOISE_TAGS = new Set([
   "NAV",
@@ -43,6 +43,9 @@ function paragraphTextLength(element: Element): number {
 }
 
 function isNoiseClassElement(element: Element): boolean {
+  if (element.hasAttribute("data-label-evidenza")) {
+    return true;
+  }
   const signature =
     `${element.getAttribute("class") ?? ""} ${element.getAttribute("id") ?? ""}`.toLowerCase();
   if (signature.trim().length === 0) {

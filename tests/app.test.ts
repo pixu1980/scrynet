@@ -470,6 +470,60 @@ describe("App images", () => {
     expect(modal.some((row) => row.image?.includes("\x1b_Ga=T"))).toBe(true);
   });
 
+  it("renders consecutive linked images at full fit rows without collapsing", async () => {
+    const urls = [0, 1, 2, 3].map((index) => `https://ex.com/p${index}.jpeg`);
+    const app = makeApp({
+      protocol: "kitty",
+      width: 80,
+      height: 50,
+      loadPageImpl: async (url) => ({
+        url,
+        article: article({
+          html:
+            "<p>intro</p>" +
+            urls
+              .map(
+                (imageUrl, index) =>
+                  `<p><a href="https://ex.com/post/${index}"><img src="${imageUrl}" alt="Photo ${index}"></a></p>`,
+              )
+              .join(""),
+          text: "intro",
+          links: urls.map((_, index) => ({
+            index: index + 1,
+            text: `Post ${index}`,
+            url: `https://ex.com/post/${index}`,
+          })),
+          images: urls.map((imageUrl, index) => ({
+            index: index + 1,
+            alt: `Photo ${index}`,
+            url: imageUrl,
+          })),
+        }),
+        usedHeadless: false,
+      }),
+      fetchImageImpl: async () => testPng(345, 194),
+    }).app;
+    await app.openUrl("https://ex.com/a");
+    await app.loadVisibleImages();
+    const rendered = app.render();
+    const imageRows = rendered.filter((row) => row.image !== null);
+    expect(imageRows).toHaveLength(4);
+    for (const row of imageRows) {
+      expect(row.image).toContain("c=25,r=7");
+      expect(row.image).not.toContain("r=1");
+    }
+    const anchors = app.activeTab.doc
+      .map((line, index) => (line.sideImage === undefined ? -1 : index))
+      .filter((index) => index >= 0);
+    expect(anchors).toHaveLength(4);
+    for (let index = 1; index < anchors.length; index += 1) {
+      expect((anchors[index] ?? 0) - (anchors[index - 1] ?? 0)).toBeGreaterThanOrEqual(7);
+    }
+    app.handleKeys("j".repeat(8));
+    const scrolled = app.render();
+    expect(scrolled.some((row) => row.image !== null && row.image.includes("r=1;"))).toBe(false);
+  });
+
   it("skips image fetching when the protocol is none", async () => {
     const fetchImage = vi.fn(async () => new Uint8Array([1]));
     const app = imageApp("none", fetchImage as unknown as (url: string) => Promise<Uint8Array>).app;

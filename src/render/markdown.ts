@@ -19,6 +19,95 @@ function collapse(text: string): string {
   return stripControlChars(text).replace(/\s+/g, " ").trim();
 }
 
+function isEvidenzaBadge(element: Element): boolean {
+  const marker =
+    `${element.getAttribute("class") ?? ""} ${element.getAttribute("id") ?? ""}`.toLowerCase();
+  return /(^|[-_ ])label-evidenza($|[-_ ])/.test(marker);
+}
+
+function textExcludingBadges(element: Element): string {
+  if (isEvidenzaBadge(element)) {
+    return "";
+  }
+  const tag = element.tagName.toUpperCase();
+  if (tag === "SCRIPT" || tag === "STYLE" || tag === "IMG" || tag === "SVG") {
+    return "";
+  }
+  let out = "";
+  for (const child of Array.from(element.childNodes)) {
+    if (child.nodeType === 3) {
+      out += child.textContent ?? "";
+    } else if (child.nodeType === 1) {
+      out += textExcludingBadges(child as Element);
+    }
+  }
+  return out;
+}
+
+function sectionHeaderTitle(element: Element): string | null {
+  if (element.tagName.toUpperCase() !== "HEADER") {
+    return null;
+  }
+  if (element.querySelector("h1,h2,h3,h4,h5,h6,a[href],img") !== null) {
+    return null;
+  }
+  const channel = element.querySelector(".title-channel");
+  if (channel !== null) {
+    const title = collapse(channel.textContent ?? "");
+    if (title.length > 0) {
+      return title;
+    }
+  }
+  const texts = Array.from(element.children)
+    .map((child) => collapse(child.textContent ?? ""))
+    .filter((text) => text.length > 0);
+  return texts.length === 2 ? (texts[1] ?? null) : null;
+}
+
+function cardTitleLink(element: Element, linkIndex: Map<string, number>): string | null {
+  if (element.tagName.toUpperCase() !== "ARTICLE") {
+    return null;
+  }
+  let titleAnchor: Element | null = null;
+  for (const selector of [
+    "h1 a[href]",
+    "h2 a[href]",
+    "h3 a[href]",
+    "h4 a[href]",
+    "h5 a[href]",
+    "h6 a[href]",
+    ".title a[href]",
+    "header a[href]",
+  ]) {
+    const found = element.querySelector(selector);
+    if (found !== null) {
+      titleAnchor = found;
+      break;
+    }
+  }
+  if (titleAnchor === null) {
+    const anchors = Array.from(element.querySelectorAll("a[href]")).filter(
+      (anchor) => collapse(anchor.textContent ?? "").length > 0,
+    );
+    if (anchors.length === 1) {
+      titleAnchor = anchors[0] ?? null;
+    }
+  }
+  if (titleAnchor === null) {
+    return null;
+  }
+  const titleText = collapse(titleAnchor.textContent ?? "");
+  if (titleText.length === 0) {
+    return null;
+  }
+  const fullText = collapse(textExcludingBadges(element));
+  if (fullText !== titleText) {
+    return null;
+  }
+  const link = inline(titleAnchor, linkIndex).trim();
+  return link.length > 0 ? link : null;
+}
+
 function inline(node: Node, linkIndex: Map<string, number>): string {
   if (node.nodeType === 3) {
     return stripControlChars(node.textContent ?? "").replace(/\s+/g, " ");
@@ -28,6 +117,9 @@ function inline(node: Node, linkIndex: Map<string, number>): string {
   }
   const element = node as Element;
   const tag = element.tagName.toUpperCase();
+  if (isEvidenzaBadge(element)) {
+    return "";
+  }
   const children = () =>
     Array.from(element.childNodes)
       .map((child) => inline(child, linkIndex))
@@ -238,6 +330,13 @@ function block(node: Node, linkIndex: Map<string, number>, depth: number): strin
   }
   const element = node as Element;
   const tag = element.tagName.toUpperCase();
+  if (isEvidenzaBadge(element)) {
+    return "";
+  }
+  const sectionTitle = sectionHeaderTitle(element);
+  if (sectionTitle !== null) {
+    return `## ${sectionTitle}`;
+  }
   const heading = HEADING_TAGS[tag];
   if (heading !== undefined) {
     return `${"#".repeat(heading)} ${inline(element, linkIndex).trim()}`;
@@ -274,11 +373,48 @@ function block(node: Node, linkIndex: Map<string, number>, depth: number): strin
 }
 
 function blocks(parent: Node, linkIndex: Map<string, number>, depth: number): string {
-  return Array.from(parent.childNodes)
-    .filter((child) => child.nodeType === 1 || (child.textContent ?? "").trim().length > 0)
-    .map((child) => block(child, linkIndex, depth))
-    .filter((part) => part.trim().length > 0)
-    .join("\n\n");
+  const parts: string[] = [];
+  let cards: string[] = [];
+  const flushCards = (): void => {
+    if (cards.length === 0) {
+      return;
+    }
+    parts.push(cards.map((card) => `- ${card}`).join("\n"));
+    cards = [];
+  };
+  for (const child of Array.from(parent.childNodes)) {
+    if (child.nodeType !== 1 && child.nodeType !== 3) {
+      continue;
+    }
+    if (child.nodeType === 3 && (child.textContent ?? "").trim().length === 0) {
+      continue;
+    }
+    if (child.nodeType === 1) {
+      const card = cardTitleLink(child as Element, linkIndex);
+      if (card !== null) {
+        cards.push(card);
+        continue;
+      }
+    }
+    flushCards();
+    const part = block(child, linkIndex, depth);
+    if (part.trim().length > 0) {
+      parts.push(part);
+    }
+  }
+  flushCards();
+  let out = "";
+  for (const part of parts) {
+    if (out.length === 0) {
+      out = part;
+      continue;
+    }
+    const previousLine = out.slice(out.lastIndexOf("\n") + 1);
+    const nextLine = part.slice(0, part.indexOf("\n") === -1 ? undefined : part.indexOf("\n"));
+    const bothBullets = previousLine.startsWith("- ") && nextLine.startsWith("- ");
+    out += `${bothBullets ? "\n" : "\n\n"}${part}`;
+  }
+  return out;
 }
 
 /** Convert an extracted page into clean markdown with numbered link references. */

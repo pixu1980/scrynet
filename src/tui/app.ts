@@ -1616,29 +1616,12 @@ export class App {
       if (side === undefined) {
         continue;
       }
-      let effectiveRows = side.rows;
-      for (
-        let nextIndex = index + 1;
-        nextIndex < index + side.rows && nextIndex < tab.doc.length;
-        nextIndex += 1
-      ) {
-        const next = tab.doc[nextIndex];
-        if (
-          next === undefined ||
-          next.sideImage !== undefined ||
-          next.style === "rule" ||
-          next.style === "code"
-        ) {
-          effectiveRows = Math.max(1, nextIndex - index);
-          break;
-        }
-      }
-      if (docIndex < index + effectiveRows) {
+      if (docIndex < index + side.rows) {
         return {
           anchor: index,
           image: line.image ?? side.image,
           cols: side.cols,
-          rows: effectiveRows,
+          rows: side.rows,
           focused: line.linkIndex !== undefined && tab.focusedLink === line.linkIndex,
         };
       }

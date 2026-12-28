@@ -400,6 +400,16 @@ export function buildDocument(
   const lines: DocLine[] = [];
   let inCode = false;
   const sideState: { current: { cols: number; remaining: number } | null } = { current: null };
+  const flushSide = (): void => {
+    const current = sideState.current;
+    if (current === null) {
+      return;
+    }
+    for (let index = 0; index < current.remaining; index += 1) {
+      lines.push({ text: "", style: "text", image: null });
+    }
+    sideState.current = null;
+  };
 
   const emitPlain = (text: string, style: DocStyle): void => {
     for (const piece of wrapInline(text, width)) {
@@ -431,7 +441,7 @@ export function buildDocument(
   };
 
   const emitImage = (image: PageImage, linkIndex?: number): void => {
-    sideState.current = null;
+    flushSide();
     const box = boxes?.get(image.url);
     const linkField = linkIndex === undefined ? {} : { linkIndex };
     if (box !== undefined && box.rows <= 0) {
@@ -490,7 +500,7 @@ export function buildDocument(
         inCode = false;
         continue;
       }
-      sideState.current = null;
+      flushSide();
       lines.push({
         text: expandTabs(stripControlCharsPreserveLayout(raw)),
         style: "code",
@@ -500,6 +510,7 @@ export function buildDocument(
     }
     const line = raw.replace(/\s+$/, "");
     if (line.startsWith("```")) {
+      flushSide();
       inCode = true;
       continue;
     }
@@ -515,7 +526,7 @@ export function buildDocument(
         break;
       }
       lineIndex -= 1;
-      sideState.current = null;
+      flushSide();
       const aligned = alignTableBlock(block, { widthOf: visibleMarkdownWidth });
       for (const row of aligned) {
         lines.push({ text: row.text, style: "text", image: null });
@@ -551,18 +562,13 @@ export function buildDocument(
     }
     const style = styleOf(line, false);
     if (style === "rule") {
-      sideState.current = null;
+      flushSide();
       lines.push({ text: line, style, image: null });
       continue;
     }
     emitInlineLine(line, style);
   }
-  const leftover = sideState.current as { cols: number; remaining: number } | null;
-  if (leftover !== null) {
-    for (let i = 0; i < leftover.remaining; i += 1) {
-      lines.push({ text: "", style: "text", image: null });
-    }
-  }
+  flushSide();
   return lines;
 }
 

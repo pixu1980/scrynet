@@ -324,3 +324,53 @@ describe("multiline code blocks", () => {
     expect(doc.some((line) => line.text.includes("```"))).toBe(false);
   });
 });
+
+describe("adnkronos sidebar extraction", () => {
+  it("strips label-evidenza badges and renders compact card bullets under one heading", () => {
+    const cards = Array.from(
+      { length: 5 },
+      (_, index) =>
+        `<article class="art art-mini"><figure><a href="/news/${index}"><div class="label-evidenza"><span>in Evidenza</span></div><img src="/img/${index}.jpg" alt=""></a></figure><div class="art-main"><header><h6 class="title"><a href="/news/${index}">Card title ${index}</a></h6></header></div></article>`,
+    ).join("");
+    const html = `<!doctype html><html><head><title>Adn Test</title></head><body>
+      <main>
+        <article><h1>Main article</h1>
+          <p>${"Main prose with enough words for Readability to keep the article body as main content. ".repeat(15)}</p>
+          <p><a href="/main-link">Main link</a></p>
+        </article>
+        <section class="cont-ev-list widget-cursive">
+          <header class="title-cursive">
+            <div class="occhiello"><span>articoli</span></div>
+            <div class="title-channel">in Evidenza</div>
+          </header>
+          <section class="ev-list"><section class="ev-list-first">${cards}</section></section>
+        </section>
+      </main>
+      <footer>Footer</footer>
+    </body></html>`;
+    const page = extractPage(html, "https://www.adnkronos.com/speciali/test/", BUILTIN_BLOCKLIST);
+    expect(page.html).not.toContain("label-evidenza");
+    expect((page.html.match(/in Evidenza/g) ?? []).length).toBeLessThanOrEqual(1);
+    for (let index = 0; index < 5; index += 1) {
+      expect(
+        page.links.some((link) => link.url === `https://www.adnkronos.com/news/${index}`),
+      ).toBe(true);
+    }
+    const markdown = articleToMarkdown(page);
+    expect((markdown.match(/in Evidenza/g) ?? []).length).toBe(1);
+    expect(markdown).toContain("## in Evidenza");
+    expect(markdown).not.toContain("######");
+    expect(markdown).not.toContain("in Evidenza][");
+    const bullets = markdown.split("\n").filter((line) => line.startsWith("- [Card title"));
+    expect(bullets).toEqual([
+      "- [Card title 0][2]",
+      "- [Card title 1][3]",
+      "- [Card title 2][4]",
+      "- [Card title 3][5]",
+      "- [Card title 4][6]",
+    ]);
+    for (let index = 0; index < 5; index += 1) {
+      expect(markdown).toContain(`[${index + 2}] https://www.adnkronos.com/news/${index}`);
+    }
+  });
+});
