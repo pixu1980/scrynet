@@ -1,11 +1,11 @@
 {
-  "name": "tweb",
+  "name": "scrynet",
   "version": "0.1.0",
-  "description": "Terminal browser that fetches pages as clean, tracker-free markdown",
+  "description": "ScryNet \u2014 terminal browser that fetches pages as clean, tracker-free markdown",
   "type": "module",
   "private": true,
   "bin": {
-    "tweb": "dist/src/index.js"
+    "scrynet": "dist/src/index.js"
   },
   "scripts": {
     "dev": "tsx src/index.ts",
@@ -14,7 +14,9 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "lint": "biome check .",
-    "format": "biome format --write ."
+    "format": "biome format --write .",
+    "site:smoke": "vitest run tests/site.test.ts",
+    "package:release": "bash scripts/package-release.sh"
   },
   "dependencies": {
     "@mozilla/readability": "0.6.0",
@@ -29,5 +31,18 @@
     "tsx": "4.23.16",
     "typescript": "7.1.2",
     "vitest": "5.1.2"
-  }
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+ssh://git@github.com/pixu1980/scrynet.git"
+  },
+  "homepage": "https://pixu1980.github.io/scrynet/",
+  "bugs": {
+    "url": "https://github.com/pixu1980/scrynet/issues"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "packageManager": "pnpm@12.30.1"
 }

@@ -85,7 +85,7 @@ const ConfigFileSchema = SectionSchema.extend({
   trackingParams: z.array(z.string()).optional(),
 });
 
-export interface TwebConfig {
+export interface ScrynetConfig {
   readonly userAgent: string;
   readonly fetch: {
     readonly timeoutMs: number;
@@ -104,9 +104,9 @@ export interface TwebConfig {
   readonly trackingParams: readonly string[];
 }
 
-export function defaultConfig(): TwebConfig {
+export function defaultConfig(): ScrynetConfig {
   return {
-    userAgent: `tweb/${VERSION}`,
+    userAgent: `scrynet/${VERSION}`,
     fetch: { timeoutMs: 15000, rateLimitPerHostMs: 1000, cacheTtlSeconds: 3600 },
     headless: { enabled: true, thresholdChars: 300 },
     mirror: { enabled: true, baseUrl: "" },
@@ -122,7 +122,7 @@ function formatIssues(error: z.ZodError): string {
 }
 
 /** Validate a raw JSON object and merge it over the defaults. */
-export function parseConfig(raw: unknown): TwebConfig {
+export function parseConfig(raw: unknown): ScrynetConfig {
   const base = defaultConfig();
   const result = ConfigFileSchema.safeParse(raw);
   if (!result.success) {
@@ -153,7 +153,7 @@ export function parseConfig(raw: unknown): TwebConfig {
 export function loadConfig(
   env: NodeJS.ProcessEnv = process.env,
   home: string = homedir(),
-): TwebConfig {
+): ScrynetConfig {
   const file = join(resolveConfigDir(env, home), "config.json");
   if (!existsSync(file)) {
     return defaultConfig();

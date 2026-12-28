@@ -1,5 +1,13 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 
 export interface CachedPage {
@@ -58,9 +66,41 @@ export function readCache(
   }
 }
 
-/** Persist a fetched page to the cache directory. */
-export function writeCache(baseDir: string, entry: CachedPage): void {
+/** Persist a fetched page to the cache directory and prune expired entries. */
+export function writeCache(baseDir: string, entry: CachedPage, ttlSeconds = 0): void {
   const dir = join(baseDir, "cache");
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(cacheFile(baseDir, entry.url), JSON.stringify(entry));
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try {
+    chmodSync(dir, 0o700);
+  } catch {
+    // Best effort.
+  }
+  const target = cacheFile(baseDir, entry.url);
+  writeFileSync(target, JSON.stringify(entry), { mode: 0o600 });
+  try {
+    chmodSync(target, 0o600);
+  } catch {
+    // Best effort.
+  }
+  if (ttlSeconds <= 0) {
+    return;
+  }
+  const cutoff = entry.fetchedAt - ttlSeconds * 1000;
+  for (const name of readdirSync(dir)) {
+    if (!name.endsWith(".json")) {
+      continue;
+    }
+    const file = join(dir, name);
+    if (file === target) {
+      continue;
+    }
+    try {
+      const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<CachedPage>;
+      if (typeof parsed.fetchedAt === "number" && parsed.fetchedAt < cutoff) {
+        unlinkSync(file);
+      }
+    } catch {
+      // Ignore corrupt cache files during pruning.
+    }
+  }
 }

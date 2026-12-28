@@ -1,9 +1,11 @@
 import { homedir } from "node:os";
-import type { TwebConfig } from "../config/config.js";
+import type { ScrynetConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { CachedPage } from "./cache.js";
 import { readCache, writeCache } from "./cache.js";
 import { sanitizeUrl } from "./url.js";
+
+export const MAX_BODY_BYTES = 10 * 1024 * 1024;
 
 export class HttpStatusError extends Error {
   readonly status: number;
@@ -90,7 +92,7 @@ function isHtmlType(contentType: string): boolean {
 /** Fetch a page as text over plain HTTP. Never executes page scripts. */
 export async function fetchPage(
   rawUrl: string,
-  config: TwebConfig,
+  config: ScrynetConfig,
   deps: FetchDeps = {},
 ): Promise<FetchedPage> {
   const fetchImpl = deps.fetchImpl ?? fetch;
@@ -140,7 +142,14 @@ export async function fetchPage(
     throw new Error(`Unsupported content type for ${url}: ${contentType}`);
   }
 
+  const declaredLength = Number(response.headers.get("content-length") ?? Number.NaN);
+  if (Number.isFinite(declaredLength) && declaredLength > MAX_BODY_BYTES) {
+    throw new Error(`Response too large for ${url}: ${declaredLength} bytes`);
+  }
   const bytes = new Uint8Array(await response.arrayBuffer());
+  if (bytes.byteLength > MAX_BODY_BYTES) {
+    throw new Error(`Response too large for ${url}: ${bytes.byteLength} bytes`);
+  }
   const body = decodeHtmlBytes(bytes, contentType);
   const entry: CachedPage = {
     url: response.url !== "" ? response.url : url,
@@ -149,7 +158,7 @@ export async function fetchPage(
     body,
     fetchedAt: now(),
   };
-  writeCache(stateDir, entry);
+  writeCache(stateDir, entry, config.fetch.cacheTtlSeconds);
 
   return {
     url: entry.url,

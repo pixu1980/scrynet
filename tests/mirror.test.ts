@@ -37,7 +37,7 @@ describe("fetchWithMirror", () => {
     const call = (fetchImpl as unknown as { mock: { calls: Array<[string, RequestInit]> } }).mock
       .calls[0];
     expect(call?.[0]).toBe("https://freedium.cfd/https://ex.com/a");
-    expect((call?.[1]?.headers as Record<string, string>)?.["user-agent"]).toBe("tweb/0.1.0");
+    expect((call?.[1]?.headers as Record<string, string>)?.["user-agent"]).toBe("scrynet/0.1.0");
     expect(result.html).toContain("mirror content");
     expect(result.url).toBe("https://ex.com/a");
   });
@@ -54,7 +54,7 @@ describe("fetchWithMirror", () => {
     const call = (fetchImpl as unknown as { mock: { calls: Array<[string]> } }).mock.calls[0];
     expect(call?.[0]).toBe("https://read.example/https://ex.com/a");
     await expect(fetchWithMirror("ftp://ex.com/a", config, { fetchImpl })).rejects.toThrow(
-      /http\(s\) URL/,
+      /Unsupported URL scheme/,
     );
   });
 

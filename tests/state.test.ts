@@ -15,7 +15,7 @@ import {
 
 describe("history", () => {
   it("round-trips entries through the XDG state dir", () => {
-    const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "tweb-state-")) };
+    const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "scrynet-state-")) };
     expect(loadHistory(env, "/home/u")).toEqual([]);
     const entries = appendHistory([], { url: "https://ex.com/", title: "Ex", visitedAt: 1 });
     saveHistory(entries, env, "/home/u");
@@ -39,9 +39,9 @@ describe("history", () => {
   });
 
   it("returns an empty history for corrupt files", () => {
-    const root = mkdtempSync(join(tmpdir(), "tweb-state-"));
-    mkdirSync(join(root, "tweb"), { recursive: true });
-    writeFileSync(join(root, "tweb", "history.json"), "{oops");
+    const root = mkdtempSync(join(tmpdir(), "scrynet-state-"));
+    mkdirSync(join(root, "scrynet"), { recursive: true });
+    writeFileSync(join(root, "scrynet", "history.json"), "{oops");
     expect(loadHistory({ XDG_STATE_HOME: root }, "/home/u")).toEqual([]);
   });
 });
@@ -55,7 +55,7 @@ describe("bookmarks", () => {
   });
 
   it("round-trips bookmarks", () => {
-    const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "tweb-state-")) };
+    const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "scrynet-state-")) };
     const bookmarks = [{ url: "https://ex.com/", title: "Ex" }];
     saveBookmarks(bookmarks, env, "/home/u");
     expect(loadBookmarks(env, "/home/u")).toEqual(bookmarks);
@@ -64,7 +64,7 @@ describe("bookmarks", () => {
 
 describe("session", () => {
   it("round-trips full tab records", () => {
-    const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "tweb-session-state-")) };
+    const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "scrynet-session-state-")) };
     const session = {
       tabs: [
         {
@@ -89,10 +89,10 @@ describe("session", () => {
   });
 
   it("migrates legacy string-only sessions", () => {
-    const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "tweb-session-legacy-")) };
-    mkdirSync(join(env.XDG_STATE_HOME, "tweb"), { recursive: true });
+    const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "scrynet-session-legacy-")) };
+    mkdirSync(join(env.XDG_STATE_HOME, "scrynet"), { recursive: true });
     writeFileSync(
-      join(env.XDG_STATE_HOME, "tweb", "session.json"),
+      join(env.XDG_STATE_HOME, "scrynet", "session.json"),
       JSON.stringify({ tabs: ["https://ex.com/a"], active: 0 }),
     );
     const session = loadSession(env, "/home/u");

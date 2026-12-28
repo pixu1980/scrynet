@@ -6,10 +6,13 @@ export function normalizeUrl(raw: string): string {
   if (trimmed.length === 0) {
     throw new Error("Empty URL");
   }
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
-    return new URL(trimmed).href;
+  const parsed = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)
+    ? new URL(trimmed)
+    : new URL(`https://${trimmed}`);
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(`Unsupported URL scheme: ${parsed.protocol}`);
   }
-  return new URL(`https://${trimmed}`).href;
+  return parsed.href;
 }
 
 /**

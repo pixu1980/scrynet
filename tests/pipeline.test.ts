@@ -27,7 +27,7 @@ function htmlFetch(body: string, contentType = "text/html") {
 const CF_BLOCK = `<!DOCTYPE html><html><head><title>Attention Required! | Cloudflare</title></head><body><h1>Sorry, you have been blocked</h1><p>You are unable to access medium.com</p></body></html>`;
 
 function tempEnv() {
-  return { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "tweb-pipe-")) };
+  return { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "scrynet-pipe-")) };
 }
 
 describe("loadPage pipeline", () => {
@@ -154,7 +154,7 @@ describe("headless fallback", () => {
       launch: async () => fake.browser as unknown as BrowserLike,
     });
     expect(html).toContain("rendered");
-    expect(fake.browser.newPage).toHaveBeenCalledWith({ userAgent: "tweb/0.1.0" });
+    expect(fake.browser.newPage).toHaveBeenCalledWith({ userAgent: "scrynet/0.1.0" });
     expect(fake.page.goto).toHaveBeenCalledWith(
       "https://ex.com/spa",
       expect.objectContaining({ waitUntil: "domcontentloaded" }),

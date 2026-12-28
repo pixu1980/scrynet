@@ -1,5 +1,5 @@
 import { chromium } from "playwright-core";
-import type { TwebConfig } from "../config/config.js";
+import type { ScrynetConfig } from "../config/config.js";
 
 /** Known advertising and analytics hosts blocked in the headless path. */
 export const TRACKER_HOSTS: readonly string[] = [
@@ -74,7 +74,7 @@ async function defaultLaunch(options: {
 /** Render a page in system Chrome, stripping heavy subresources and trackers. */
 export async function fetchWithHeadless(
   url: string,
-  config: TwebConfig,
+  config: ScrynetConfig,
   deps: HeadlessDeps = {},
 ): Promise<string> {
   const launch = deps.launch ?? defaultLaunch;

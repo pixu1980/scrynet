@@ -124,7 +124,7 @@ export function frameString(
 export function runTerminal(app: App): Promise<void> {
   const { stdin, stdout } = process;
   if (stdin.isTTY !== true || stdout.isTTY !== true) {
-    return Promise.reject(new Error("tweb requires an interactive TTY"));
+    return Promise.reject(new Error("scrynet requires an interactive TTY"));
   }
   let { cols, rows } = terminalSize(stdout.columns, stdout.rows);
   app.resize(cols, rows);
@@ -136,7 +136,7 @@ export function runTerminal(app: App): Promise<void> {
   stdin.resume();
   const kittyKeyboard = supportsKittyKeyboard(process.env);
   stdout.write(
-    `\x1b[?1049h\x1b[?25l\x1b[?1003h\x1b[?1006h\x1b[?2004h${
+    `\x1b]2;ScryNet — Browse beyond the pixels.\x07\x1b[?1049h\x1b[?25l\x1b[?1003h\x1b[?1006h\x1b[?2004h${
       kittyKeyboard ? "\x1b[>9u" : ""
     }\x1b[2J`,
   );
@@ -154,7 +154,7 @@ export function runTerminal(app: App): Promise<void> {
       }
       done = true;
       stdout.write(
-        `\x1b[?2004l${kittyKeyboard ? "\x1b[<u" : ""}\x1b[?1006l\x1b[?1003l\x1b[?25h\x1b[?1049l`,
+        `\x1b]2;\x07\x1b[?2004l${kittyKeyboard ? "\x1b[<u" : ""}\x1b[?1006l\x1b[?1003l\x1b[?25h\x1b[?1049l`,
       );
       stdin.setRawMode(false);
       stdin.pause();

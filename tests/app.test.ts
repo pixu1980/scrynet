@@ -44,7 +44,7 @@ function makeApp(
     env?: { XDG_STATE_HOME: string };
   } = {},
 ) {
-  const env = overrides.env ?? { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "tweb-app-")) };
+  const env = overrides.env ?? { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "scrynet-app-")) };
   const loadPageImpl =
     overrides.loadPageImpl ??
     (async (url: string): Promise<LoadedPage> => ({
@@ -464,7 +464,7 @@ describe("App mouse", () => {
     expect(app.activeTab.url).toBe("https://ex.com/a");
   });
 
-  it("clicks a link to navigate inside tweb", async () => {
+  it("clicks a link to navigate inside scrynet", async () => {
     const app = linkApp();
     await app.openUrl("https://ex.com/a");
     const rows = app.render();
@@ -881,7 +881,7 @@ describe("App clipboard shortcuts and universal selection", () => {
     app.handleKeys("\x1b[<32;12;5M");
     app.handleKeys("\x1b[<0;12;5m");
     expect(clipboard).toHaveBeenCalled();
-    expect(clipboard.mock.calls[0]?.[0]).toContain("tweb");
+    expect(clipboard.mock.calls[0]?.[0]).toContain("scrynet");
   });
 
   it("selects and copies text in the image modal", async () => {
@@ -1317,7 +1317,7 @@ describe("App session restore and hover close", () => {
   const strip = (text: string) => text.replaceAll("\x1b", "").replace(/\[[0-9;]*m/g, "");
 
   it("remembers all tabs with urls, titles, history and scroll across restarts", async () => {
-    const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "tweb-session-")) };
+    const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "scrynet-session-")) };
     const calls: string[] = [];
     const loader = async (url: string): Promise<LoadedPage> => {
       calls.push(url);
@@ -1355,7 +1355,7 @@ describe("App session restore and hover close", () => {
   });
 
   it("shows an × button on tab hover and closes that tab when clicked", async () => {
-    const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "tweb-hover-")) };
+    const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "scrynet-hover-")) };
     const app = makeApp({
       env,
       width: 80,

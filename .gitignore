@@ -1,6 +1,8 @@
 node_modules/
 dist/
 coverage/
-.tweb/
 .DS_Store
 *.log
+.env*
+*.tsbuildinfo
+release/

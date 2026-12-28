@@ -1,7 +1,8 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { resolveStateDir } from "../config/paths.js";
+import { stripControlChars } from "../sanitize.js";
 
 export interface HistoryEntry {
   readonly url: string;
@@ -39,8 +40,19 @@ function readJson(file: string): unknown {
 }
 
 function writeJson(file: string, value: unknown): void {
-  mkdirSync(join(file, ".."), { recursive: true });
-  writeFileSync(file, JSON.stringify(value, null, 2));
+  const dir = join(file, "..");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try {
+    chmodSync(dir, 0o700);
+  } catch {
+    // Best effort on filesystems without POSIX modes.
+  }
+  writeFileSync(file, JSON.stringify(value, null, 2), { mode: 0o600 });
+  try {
+    chmodSync(file, 0o600);
+  } catch {
+    // Best effort.
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -59,7 +71,11 @@ function parseHistory(raw: unknown): HistoryEntry[] {
       typeof item.title === "string" &&
       typeof item.visitedAt === "number"
     ) {
-      entries.push({ url: item.url, title: item.title, visitedAt: item.visitedAt });
+      entries.push({
+        url: stripControlChars(item.url),
+        title: stripControlChars(item.title),
+        visitedAt: item.visitedAt,
+      });
     }
   }
   return entries;
@@ -94,7 +110,12 @@ export function saveHistory(
   env: NodeJS.ProcessEnv = process.env,
   home: string = homedir(),
 ): void {
-  writeJson(join(resolveStateDir(env, home), "history.json"), entries);
+  const safe = entries.map((entry) => ({
+    ...entry,
+    url: stripControlChars(entry.url),
+    title: stripControlChars(entry.title),
+  }));
+  writeJson(join(resolveStateDir(env, home), "history.json"), safe);
 }
 
 function parseBookmarks(raw: unknown): Bookmark[] {
@@ -104,7 +125,7 @@ function parseBookmarks(raw: unknown): Bookmark[] {
   const bookmarks: Bookmark[] = [];
   for (const item of raw) {
     if (isRecord(item) && typeof item.url === "string" && typeof item.title === "string") {
-      bookmarks.push({ url: item.url, title: item.title });
+      bookmarks.push({ url: stripControlChars(item.url), title: stripControlChars(item.title) });
     }
   }
   return bookmarks;
@@ -123,7 +144,12 @@ export function saveBookmarks(
   env: NodeJS.ProcessEnv = process.env,
   home: string = homedir(),
 ): void {
-  writeJson(join(resolveStateDir(env, home), "bookmarks.json"), bookmarks);
+  const safe = bookmarks.map((bookmark) => ({
+    ...bookmark,
+    url: stripControlChars(bookmark.url),
+    title: stripControlChars(bookmark.title),
+  }));
+  writeJson(join(resolveStateDir(env, home), "bookmarks.json"), safe);
 }
 
 /** Add the bookmark, or remove it when the URL is already bookmarked. */
@@ -182,5 +208,14 @@ export function saveSession(
   env: NodeJS.ProcessEnv = process.env,
   home: string = homedir(),
 ): void {
-  writeJson(join(resolveStateDir(env, home), "session.json"), session);
+  const safe: SessionState = {
+    active: session.active,
+    tabs: session.tabs.map((tab) => ({
+      ...tab,
+      url: stripControlChars(tab.url),
+      title: stripControlChars(tab.title),
+      history: tab.history.map((entry) => stripControlChars(entry)),
+    })),
+  };
+  writeJson(join(resolveStateDir(env, home), "session.json"), safe);
 }

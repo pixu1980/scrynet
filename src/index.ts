@@ -2,12 +2,13 @@
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadConfig, type TwebConfig } from "./config/config.js";
+import { loadConfig, type ScrynetConfig } from "./config/config.js";
 import { type LoadedPage, loadPage } from "./fetch/pipeline.js";
 import { detectImageProtocol, wrapTmuxPassthrough } from "./render/images.js";
 import { articleToMarkdown } from "./render/markdown.js";
-import { loadSession } from "./state/state.js";
+import { loadSession, type SessionState } from "./state/state.js";
 import { App } from "./tui/app.js";
+import { runStartupScreen, type StartupOutput } from "./tui/startup.js";
 import { runTerminal, terminalSize } from "./tui/terminal.js";
 import { VERSION } from "./version.js";
 
@@ -22,13 +23,17 @@ export interface CliDeps {
   readonly env?: NodeJS.ProcessEnv;
   readonly home?: string;
   readonly isTTY?: boolean;
-  readonly loadPageImpl?: (url: string, config: TwebConfig) => Promise<LoadedPage>;
+  readonly loadPageImpl?: (url: string, config: ScrynetConfig) => Promise<LoadedPage>;
   readonly write?: (text: string) => void;
   readonly writeError?: (text: string) => void;
   readonly runTerminalImpl?: (app: App) => Promise<void>;
+  readonly startupOutput?: StartupOutput;
+  readonly now?: () => number;
+  readonly sleep?: (ms: number) => Promise<void>;
+  readonly minStartupMs?: number;
 }
 
-const USAGE = `Usage: tweb [options] [url]
+const USAGE = `Usage: scrynet [options] [url]
 
 Clean terminal browser: fetch a page over HTTP, strip ads and trackers,
 extract the readable content and render it as markdown.
@@ -94,7 +99,7 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
     args = parseCliArgs(argv);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    writeError(`tweb: ${reason}\n`);
+    writeError(`scrynet: ${reason}\n`);
     return 2;
   }
 
@@ -107,60 +112,109 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
     return 0;
   }
 
-  const config = loadConfig(env, home);
-
   if (args.exportUrl !== null) {
     try {
+      const config = loadConfig(env, home);
       const page = await loadPageImpl(args.exportUrl, config);
       if (page.warning !== undefined) {
-        writeError(`tweb: warning: ${page.warning}\n`);
+        writeError(`scrynet: warning: ${page.warning}\n`);
       }
       write(`${articleToMarkdown(page.article)}\n`);
       return 0;
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      writeError(`tweb: ${reason}\n`);
+      writeError(`scrynet: ${reason}\n`);
       return 1;
     }
   }
 
   if (!isTTY) {
     writeError(
-      "tweb: requires an interactive terminal for browsing. Use --export <url> for plain markdown.\n",
+      "scrynet: requires an interactive terminal for browsing. Use --export <url> for plain markdown.\n",
     );
     return 1;
   }
 
   const size = terminalSize(process.stdout.columns, process.stdout.rows);
-  const app = new App({
-    config,
+  let config: ScrynetConfig | null = null;
+  let app: App | null = null;
+  let session: SessionState = { tabs: [], active: 0 };
+
+  await runStartupScreen({
+    output: deps.startupOutput ?? process.stderr,
     env,
-    home,
-    width: size.cols,
-    height: size.rows,
-    loadPageImpl,
-    protocol: detectImageProtocol(env, isTTY),
-    clipboard: (text: string) => {
-      const osc52 = `\x1b]52;c;${Buffer.from(text).toString("base64")}\x07`;
-      process.stdout.write((env.TMUX ?? "").length > 0 ? wrapTmuxPassthrough(osc52) : osc52);
-    },
-    clipboardReader: () => {
-      const query = "\x1b]52;c;?\x07";
-      process.stdout.write((env.TMUX ?? "").length > 0 ? wrapTmuxPassthrough(query) : query);
-    },
+    now: deps.now ?? Date.now,
+    sleep:
+      deps.sleep ??
+      ((ms: number) =>
+        new Promise((resolveSleep) => {
+          setTimeout(resolveSleep, ms);
+        })),
+    ...(deps.minStartupMs === undefined ? {} : { minVisibleMs: deps.minStartupMs }),
+    tasks: [
+      {
+        label: "Load configuration",
+        run: () => {
+          config = loadConfig(env, home);
+          return config;
+        },
+      },
+      {
+        label: "Restore session",
+        run: () => {
+          if (config === null) {
+            throw new Error("Configuration failed to load");
+          }
+          app = new App({
+            config,
+            env,
+            home,
+            width: size.cols,
+            height: size.rows,
+            loadPageImpl,
+            protocol: detectImageProtocol(env, isTTY),
+            clipboard: (text: string) => {
+              const osc52 = `\x1b]52;c;${Buffer.from(text).toString("base64")}\x07`;
+              process.stdout.write(
+                (env.TMUX ?? "").length > 0 ? wrapTmuxPassthrough(osc52) : osc52,
+              );
+            },
+            clipboardReader: () => {
+              const query = "\x1b]52;c;?\x07";
+              process.stdout.write(
+                (env.TMUX ?? "").length > 0 ? wrapTmuxPassthrough(query) : query,
+              );
+            },
+          });
+          if (args.url === null) {
+            session = loadSession(env, home);
+            if (session.tabs.length === 0) {
+              app.handleKeys("o");
+            }
+          }
+          return session;
+        },
+      },
+      {
+        label: "Fetch initial page",
+        run: async () => {
+          if (app === null) {
+            throw new Error("App failed to initialize");
+          }
+          if (args.url !== null) {
+            await app.openUrl(args.url);
+          } else if (session.tabs.length > 0) {
+            await app.restoreSession(session);
+          }
+        },
+      },
+    ],
   });
 
-  if (args.url !== null) {
-    await app.openUrl(args.url);
-  } else {
-    const session = loadSession(env, home);
-    if (session.tabs.length > 0) {
-      await app.restoreSession(session);
-    } else {
-      app.handleKeys("o");
-    }
+  if (app === null) {
+    writeError("scrynet: failed to initialize\n");
+    return 1;
   }
-
   await (deps.runTerminalImpl ?? runTerminal)(app);
   return 0;
 }
@@ -173,7 +227,7 @@ if (entry !== undefined && resolve(entry) === fileURLToPath(import.meta.url)) {
     })
     .catch((error: unknown) => {
       const reason = error instanceof Error ? error.message : String(error);
-      process.stderr.write(`tweb: ${reason}\n`);
+      process.stderr.write(`scrynet: ${reason}\n`);
       process.exitCode = 1;
     });
 }

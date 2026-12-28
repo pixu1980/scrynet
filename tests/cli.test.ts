@@ -66,7 +66,7 @@ describe("runCli", () => {
     const io = capture();
     const code = await runCli(["--help"], io);
     expect(code).toBe(0);
-    expect(io.out.join("")).toContain("Usage: tweb [options] [url]");
+    expect(io.out.join("")).toContain("Usage: scrynet [options] [url]");
     expect(io.out.join("")).toContain("--export");
   });
 
@@ -74,7 +74,7 @@ describe("runCli", () => {
     const io = capture();
     const code = await runCli(["--export", "https://ex.com/a"], {
       ...io,
-      env: { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "tweb-cli-")) },
+      env: { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "scrynet-cli-")) },
       home: "/home/u",
       loadPageImpl: async (url) => ({
         url,
@@ -91,7 +91,7 @@ describe("runCli", () => {
     const io = capture();
     const code = await runCli(["--export", "https://ex.com/a"], {
       ...io,
-      env: { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "tweb-cli-")) },
+      env: { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "scrynet-cli-")) },
       home: "/home/u",
       loadPageImpl: async () => {
         throw new Error("fetch refused");
@@ -105,7 +105,7 @@ describe("runCli", () => {
     const io = capture();
     const code = await runCli(["https://ex.com/a"], {
       ...io,
-      env: { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "tweb-cli-")) },
+      env: { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "scrynet-cli-")) },
       home: "/home/u",
       isTTY: false,
     });
@@ -119,9 +119,12 @@ describe("runCli", () => {
     const terminal = vi.fn(async () => {});
     const code = await runCli(["https://ex.com/a"], {
       ...io,
-      env: { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "tweb-cli-")) },
+      env: { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "scrynet-cli-")) },
       home: "/home/u",
       isTTY: true,
+      startupOutput: { isTTY: true, columns: 80, write: () => {} },
+      now: () => 0,
+      sleep: async () => {},
       loadPageImpl: async (url) => {
         seen.push(url);
         return { url, article: article(), usedHeadless: false };
@@ -138,9 +141,12 @@ describe("runCli", () => {
     let mode = "";
     const code = await runCli([], {
       ...io,
-      env: { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "tweb-cli-")) },
+      env: { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "scrynet-cli-")) },
       home: "/home/u",
       isTTY: true,
+      startupOutput: { isTTY: true, columns: 80, write: () => {} },
+      now: () => 0,
+      sleep: async () => {},
       loadPageImpl: async (url) => ({ url, article: article(), usedHeadless: false }),
       runTerminalImpl: async (app) => {
         mode = app.mode;
@@ -153,7 +159,7 @@ describe("runCli", () => {
 
 describe("runCli session restore", () => {
   it("restores all saved tabs and loads the active one on startup", async () => {
-    const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "tweb-cli-restore-")) };
+    const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "scrynet-cli-restore-")) };
     saveSession(
       {
         tabs: [
@@ -186,6 +192,9 @@ describe("runCli session restore", () => {
       env,
       home: "/home/u",
       isTTY: true,
+      startupOutput: { isTTY: true, columns: 80, write: () => {} },
+      now: () => 0,
+      sleep: async () => {},
       loadPageImpl: async (url) => {
         loaded.push(url);
         return { url, article: article(), usedHeadless: false };

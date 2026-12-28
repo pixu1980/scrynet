@@ -1,6 +1,7 @@
 import { Readability } from "@mozilla/readability";
 import { parseHTML } from "linkedom";
 import { resolveLink } from "../fetch/url.js";
+import { stripControlChars } from "../sanitize.js";
 import { pruneBoilerplate, stripElements } from "./strip.js";
 
 export interface PageLink {
@@ -31,12 +32,12 @@ function safeDocumentTitle(document: Document): string {
   if (document.documentElement === null) {
     return "";
   }
-  return (document.title ?? "").trim();
+  return stripControlChars((document.title ?? "").trim());
 }
 
 function firstHeading(document: Document): string {
   const heading = document.querySelector("h1, h2");
-  return (heading?.textContent ?? "").replace(/\s+/g, " ").trim();
+  return stripControlChars((heading?.textContent ?? "").replace(/\s+/g, " ").trim());
 }
 
 function collectLinks(document: Document, pageUrl: string): PageLink[] {
@@ -57,8 +58,12 @@ function collectLinks(document: Document, pageUrl: string): PageLink[] {
     }
     const index = links.length + 1;
     seen.set(url, index);
-    const text = (anchor.textContent ?? "").replace(/\s+/g, " ").trim();
-    links.push({ index, text: text.length > 0 ? text : url, url });
+    const text = stripControlChars((anchor.textContent ?? "").replace(/\s+/g, " ").trim());
+    links.push({
+      index,
+      text: text.length > 0 ? text : stripControlChars(url),
+      url: stripControlChars(url),
+    });
   }
   return links;
 }
@@ -76,8 +81,8 @@ function collectImages(document: Document, pageUrl: string): PageImage[] {
       continue;
     }
     seen.add(url);
-    const alt = (image.getAttribute("alt") ?? "").replace(/\s+/g, " ").trim();
-    images.push({ index: images.length + 1, alt, url });
+    const alt = stripControlChars((image.getAttribute("alt") ?? "").replace(/\s+/g, " ").trim());
+    images.push({ index: images.length + 1, alt, url: stripControlChars(url) });
   }
   return images;
 }
@@ -135,8 +140,8 @@ export function extractPage(
     const article = reader.parse();
     if (article !== null && typeof article.content === "string") {
       contentHtml = article.content;
-      title = (article.title ?? "").trim();
-      text = (article.textContent ?? "").trim();
+      title = stripControlChars((article.title ?? "").trim());
+      text = stripControlChars((article.textContent ?? "").trim());
     }
   } catch {
     contentHtml = "";
@@ -174,7 +179,7 @@ export function extractPage(
       }
     }
     contentHtml = root?.innerHTML ?? "";
-    text = (root?.textContent ?? "").trim();
+    text = stripControlChars((root?.textContent ?? "").trim());
     title = documentTitle.length > 0 ? documentTitle : firstHeading(document);
   }
 
@@ -197,15 +202,17 @@ export function extractPage(
   }
   const extractedTitle = title.length > 0 ? title : documentTitle;
 
+  const safeHeading = stripControlChars(heading);
+  const safeTitle = stripControlChars(extractedTitle);
   return {
     title:
-      heading.length > 0 && (extractedTitle.length === 0 || extractedTitle === documentTitle)
-        ? heading
-        : extractedTitle.length > 0
-          ? extractedTitle
-          : pageUrl,
-    html: contentHtml,
-    text,
+      safeHeading.length > 0 && (safeTitle.length === 0 || safeTitle === documentTitle)
+        ? safeHeading
+        : safeTitle.length > 0
+          ? safeTitle
+          : stripControlChars(pageUrl),
+    html: stripControlChars(contentHtml),
+    text: stripControlChars(text),
     links,
     images,
   };

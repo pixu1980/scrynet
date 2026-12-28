@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import type { TwebConfig } from "../config/config.js";
+import type { ScrynetConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
 import { type ExtractedPage, extractPage } from "../extract/readability.js";
 import { writeCache } from "./cache.js";
@@ -21,8 +21,8 @@ export interface LoadedPage {
 
 export interface PipelineDeps extends FetchDeps {
   readonly extract?: (html: string, pageUrl: string, selectors: readonly string[]) => ExtractedPage;
-  readonly fetchHeadless?: (url: string, config: TwebConfig) => Promise<string>;
-  readonly fetchMirror?: (url: string, config: TwebConfig) => Promise<string>;
+  readonly fetchHeadless?: (url: string, config: ScrynetConfig) => Promise<string>;
+  readonly fetchMirror?: (url: string, config: ScrynetConfig) => Promise<string>;
 }
 
 const BLOCKED_STATUSES = new Set([401, 403, 429, 503]);
@@ -47,18 +47,27 @@ export function isBlockedPage(html: string): boolean {
   );
 }
 
-function cacheMirroredPage(deps: PipelineDeps, url: string, html: string): void {
+function cacheMirroredPage(
+  deps: PipelineDeps,
+  url: string,
+  html: string,
+  ttlSeconds: number,
+): void {
   try {
     const env = deps.env ?? process.env;
     const home = deps.home ?? homedir();
     const now = deps.now ?? Date.now;
-    writeCache(resolveStateDir(env, home), {
-      url,
-      status: 200,
-      contentType: "text/html",
-      body: html,
-      fetchedAt: now(),
-    });
+    writeCache(
+      resolveStateDir(env, home),
+      {
+        url,
+        status: 200,
+        contentType: "text/html",
+        body: html,
+        fetchedAt: now(),
+      },
+      ttlSeconds,
+    );
   } catch {
     // Caching is best effort.
   }
@@ -71,14 +80,14 @@ function cacheMirroredPage(deps: PipelineDeps, url: string, html: string): void 
  */
 export async function loadPage(
   rawUrl: string,
-  config: TwebConfig,
+  config: ScrynetConfig,
   deps: PipelineDeps = {},
 ): Promise<LoadedPage> {
   const extractImpl = deps.extract ?? extractPage;
   const headlessImpl = deps.fetchHeadless ?? fetchWithHeadless;
   const mirrorImpl =
     deps.fetchMirror ??
-    (async (url: string, config: TwebConfig) => (await fetchWithMirror(url, config)).html);
+    (async (url: string, config: ScrynetConfig) => (await fetchWithMirror(url, config)).html);
 
   let pageUrl = rawUrl;
   let blockedReason = "";
@@ -182,7 +191,7 @@ export async function loadPage(
       const mirroredHtml = await mirrorImpl(target, config);
       const article = extractImpl(mirroredHtml, target, config.blocklist);
       if (!isBlockedPage(mirroredHtml) && textLength(article) > 0) {
-        cacheMirroredPage(deps, target, mirroredHtml);
+        cacheMirroredPage(deps, target, mirroredHtml, config.fetch.cacheTtlSeconds);
         return {
           url: target,
           article,

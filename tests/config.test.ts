@@ -8,25 +8,25 @@ import { resolveConfigDir, resolveStateDir } from "../src/config/paths.js";
 describe("XDG paths", () => {
   it("uses XDG_CONFIG_HOME and XDG_STATE_HOME when set", () => {
     const env = { XDG_CONFIG_HOME: "/tmp/cfg", XDG_STATE_HOME: "/tmp/state" };
-    expect(resolveConfigDir(env, "/home/u")).toBe("/tmp/cfg/tweb");
-    expect(resolveStateDir(env, "/home/u")).toBe("/tmp/state/tweb");
+    expect(resolveConfigDir(env, "/home/u")).toBe("/tmp/cfg/scrynet");
+    expect(resolveStateDir(env, "/home/u")).toBe("/tmp/state/scrynet");
   });
 
   it("falls back to home dot-dirs when XDG vars are unset", () => {
-    expect(resolveConfigDir({}, "/home/u")).toBe("/home/u/.config/tweb");
-    expect(resolveStateDir({}, "/home/u")).toBe("/home/u/.local/state/tweb");
+    expect(resolveConfigDir({}, "/home/u")).toBe("/home/u/.config/scrynet");
+    expect(resolveStateDir({}, "/home/u")).toBe("/home/u/.local/state/scrynet");
   });
 
   it("treats empty XDG values as unset", () => {
     const env = { XDG_CONFIG_HOME: "", XDG_STATE_HOME: "" };
-    expect(resolveConfigDir(env, "/home/u")).toBe("/home/u/.config/tweb");
-    expect(resolveStateDir(env, "/home/u")).toBe("/home/u/.local/state/tweb");
+    expect(resolveConfigDir(env, "/home/u")).toBe("/home/u/.config/scrynet");
+    expect(resolveStateDir(env, "/home/u")).toBe("/home/u/.local/state/scrynet");
   });
 });
 
 describe("config", () => {
   it("returns defaults when the file does not exist", () => {
-    expect(loadConfig({ XDG_CONFIG_HOME: "/tmp/nonexistent-tweb-test" }, "/home/u")).toEqual(
+    expect(loadConfig({ XDG_CONFIG_HOME: "/tmp/nonexistent-scrynet-test" }, "/home/u")).toEqual(
       defaultConfig(),
     );
   });
@@ -66,8 +66,8 @@ describe("config", () => {
   });
 
   it("reads a user config file from the XDG config dir", () => {
-    const root = mkdtempSync(join(tmpdir(), "tweb-cfg-"));
-    const dir = join(root, "tweb");
+    const root = mkdtempSync(join(tmpdir(), "scrynet-cfg-"));
+    const dir = join(root, "scrynet");
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "config.json"), JSON.stringify({ fetch: { timeoutMs: 900 } }));
     const cfg = loadConfig({ XDG_CONFIG_HOME: root }, "/home/u");

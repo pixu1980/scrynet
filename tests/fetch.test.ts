@@ -49,7 +49,7 @@ describe("url", () => {
 
 describe("cache", () => {
   it("stores and reads entries within TTL", () => {
-    const dir = mkdtempSync(join(tmpdir(), "tweb-cache-"));
+    const dir = mkdtempSync(join(tmpdir(), "scrynet-cache-"));
     const entry = {
       url: "https://ex.com/",
       status: 200,
@@ -63,7 +63,7 @@ describe("cache", () => {
   });
 
   it("expires entries after the TTL", () => {
-    const dir = mkdtempSync(join(tmpdir(), "tweb-cache-"));
+    const dir = mkdtempSync(join(tmpdir(), "scrynet-cache-"));
     writeCache(dir, {
       url: "https://ex.com/",
       status: 200,
@@ -76,7 +76,7 @@ describe("cache", () => {
   });
 
   it("returns null for corrupt cache files", () => {
-    const dir = mkdtempSync(join(tmpdir(), "tweb-cache-"));
+    const dir = mkdtempSync(join(tmpdir(), "scrynet-cache-"));
     const url = "https://ex.com/broken";
     const file = join(dir, "cache", `${createHash("sha256").update(url).digest("hex")}.json`);
     mkdirSync(join(dir, "cache"), { recursive: true });
@@ -98,7 +98,7 @@ describe("fetchPage", () => {
   }
 
   it("fetches html, sends the transparent UA and caches the result", async () => {
-    const stateHome = mkdtempSync(join(tmpdir(), "tweb-state-"));
+    const stateHome = mkdtempSync(join(tmpdir(), "scrynet-state-"));
     const env = { XDG_STATE_HOME: stateHome };
     const calls: Array<{ url: string; ua: string | null }> = [];
     const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
@@ -120,7 +120,7 @@ describe("fetchPage", () => {
     expect(first.body).toContain("hi");
     expect(first.fromCache).toBe(false);
     expect(calls[0]?.url).toBe("https://ex.com/a");
-    expect(calls[0]?.ua).toBe(`tweb/0.1.0`);
+    expect(calls[0]?.ua).toBe(`scrynet/0.1.0`);
 
     const second = await fetchPage("https://ex.com/a", config, {
       fetchImpl,
@@ -133,7 +133,7 @@ describe("fetchPage", () => {
   });
 
   it("waits for the per-host rate limit", async () => {
-    const stateHome = mkdtempSync(join(tmpdir(), "tweb-state-"));
+    const stateHome = mkdtempSync(join(tmpdir(), "scrynet-state-"));
     const slept: number[] = [];
     const fetchImpl = (async () =>
       new Response("<p>x</p>", {
@@ -162,7 +162,7 @@ describe("fetchPage", () => {
   });
 
   it("does not rate limit across different hosts", async () => {
-    const stateHome = mkdtempSync(join(tmpdir(), "tweb-state-"));
+    const stateHome = mkdtempSync(join(tmpdir(), "scrynet-state-"));
     const slept: number[] = [];
     const fetchImpl = (async () =>
       new Response("<p>x</p>", {
@@ -194,7 +194,7 @@ describe("fetchPage", () => {
     await expect(
       fetchPage("https://ex.com/missing", defaultConfig(), {
         fetchImpl,
-        env: { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "tweb-state-")) },
+        env: { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "scrynet-state-")) },
         home: "/home/u",
       }),
     ).rejects.toThrow(/HTTP 404/);
@@ -209,7 +209,7 @@ describe("fetchPage", () => {
     await expect(
       fetchPage("https://ex.com/doc.pdf", defaultConfig(), {
         fetchImpl,
-        env: { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "tweb-state-")) },
+        env: { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "scrynet-state-")) },
         home: "/home/u",
       }),
     ).rejects.toThrow(/Unsupported content type/);
@@ -222,7 +222,7 @@ describe("fetchPage", () => {
     await expect(
       fetchPage("https://ex.com/", defaultConfig(), {
         fetchImpl,
-        env: { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "tweb-state-")) },
+        env: { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "scrynet-state-")) },
         home: "/home/u",
       }),
     ).rejects.toThrow(/Failed to fetch https:\/\/ex\.com\/: network down/);
@@ -236,7 +236,7 @@ describe("fetchPage", () => {
       })) as unknown as typeof fetch;
     const page = await fetchPage("https://ex.com/raw.txt", defaultConfig(), {
       fetchImpl,
-      env: { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "tweb-state-")) },
+      env: { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "scrynet-state-")) },
       home: "/home/u",
     });
     expect(page.body).toBe("just text");

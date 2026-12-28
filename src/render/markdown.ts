@@ -1,5 +1,6 @@
 import { parseHTML } from "linkedom";
 import type { ExtractedPage } from "../extract/readability.js";
+import { stripControlChars } from "../sanitize.js";
 
 const HEADING_TAGS: Record<string, number> = { H1: 1, H2: 2, H3: 3, H4: 4, H5: 5, H6: 6 };
 const CONTAINER_TAGS = new Set([
@@ -14,12 +15,12 @@ const CONTAINER_TAGS = new Set([
 ]);
 
 function collapse(text: string): string {
-  return text.replace(/\s+/g, " ").trim();
+  return stripControlChars(text).replace(/\s+/g, " ").trim();
 }
 
 function inline(node: Node, linkIndex: Map<string, number>): string {
   if (node.nodeType === 3) {
-    return (node.textContent ?? "").replace(/\s+/g, " ");
+    return stripControlChars(node.textContent ?? "").replace(/\s+/g, " ");
   }
   if (node.nodeType !== 1) {
     return "";
@@ -63,7 +64,7 @@ function inline(node: Node, linkIndex: Map<string, number>): string {
     return `*${children().trim()}*`;
   }
   if (tag === "CODE") {
-    return `\`${element.textContent ?? ""}\``;
+    return `\`${stripControlChars(element.textContent ?? "")}\``;
   }
   if (tag === "BR") {
     return "\n";

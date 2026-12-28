@@ -1,4 +1,5 @@
-import type { TwebConfig } from "../config/config.js";
+import type { ScrynetConfig } from "../config/config.js";
+import { MAX_BODY_BYTES } from "./http.js";
 import { sanitizeUrl } from "./url.js";
 
 export interface MirrorDeps {
@@ -19,7 +20,7 @@ export function translateProxyUrl(target: string): string {
  * Build the mirror request URL: empty `mirror.baseUrl` uses the Google
  * Translate proxy rewrite; a custom baseUrl prefixes the target URL.
  */
-export function mirrorRequestUrl(target: string, config: TwebConfig): string {
+export function mirrorRequestUrl(target: string, config: ScrynetConfig): string {
   if (config.mirror.baseUrl.length === 0) {
     return translateProxyUrl(target);
   }
@@ -35,7 +36,7 @@ export function mirrorRequestUrl(target: string, config: TwebConfig): string {
  */
 export async function fetchWithMirror(
   rawUrl: string,
-  config: TwebConfig,
+  config: ScrynetConfig,
   deps: MirrorDeps = {},
 ): Promise<{ url: string; html: string }> {
   const target = sanitizeUrl(rawUrl, config.trackingParams);
@@ -61,7 +62,15 @@ export async function fetchWithMirror(
   if (!response.ok) {
     throw new Error(`Reader mirror failed for ${target}: HTTP ${response.status}`);
   }
-  const html = await response.text();
+  const declaredLength = Number(response.headers.get("content-length") ?? Number.NaN);
+  if (Number.isFinite(declaredLength) && declaredLength > MAX_BODY_BYTES) {
+    throw new Error(`Reader mirror response too large for ${target}: ${declaredLength} bytes`);
+  }
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (bytes.byteLength > MAX_BODY_BYTES) {
+    throw new Error(`Reader mirror response too large for ${target}: ${bytes.byteLength} bytes`);
+  }
+  const html = new TextDecoder("utf-8").decode(bytes);
   if (html.trim().length === 0) {
     throw new Error(`Reader mirror returned an empty page for ${target}`);
   }

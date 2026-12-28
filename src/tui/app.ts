@@ -1,7 +1,7 @@
-import { writeFileSync } from "node:fs";
+import { chmodSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { TwebConfig } from "../config/config.js";
+import type { ScrynetConfig } from "../config/config.js";
 import type { PageImage, PageLink } from "../extract/readability.js";
 import { fetchImage } from "../fetch/image.js";
 import { type LoadedPage, loadPage, type PageSource } from "../fetch/pipeline.js";
@@ -22,6 +22,7 @@ import {
 } from "../render/images.js";
 import { articleToMarkdown } from "../render/markdown.js";
 import { type LinkHit, renderLineWithHits, visibleText } from "../render/style.js";
+import { stripControlChars } from "../sanitize.js";
 import {
   appendHistory,
   type Bookmark,
@@ -145,15 +146,15 @@ interface Tab {
 }
 
 export interface AppOptions {
-  readonly config: TwebConfig;
+  readonly config: ScrynetConfig;
   readonly clipboard?: (text: string) => void;
   readonly clipboardReader?: () => void;
   readonly env?: NodeJS.ProcessEnv;
   readonly home?: string;
   readonly width?: number;
   readonly height?: number;
-  readonly loadPageImpl?: (url: string, config: TwebConfig) => Promise<LoadedPage>;
-  readonly fetchImageImpl?: (url: string, config: TwebConfig) => Promise<Uint8Array>;
+  readonly loadPageImpl?: (url: string, config: ScrynetConfig) => Promise<LoadedPage>;
+  readonly fetchImageImpl?: (url: string, config: ScrynetConfig) => Promise<Uint8Array>;
   readonly protocol?: ImageProtocol;
   readonly now?: () => number;
   readonly writeExport?: (markdown: string, title: string) => string;
@@ -176,7 +177,9 @@ const MARQUEE_STEP_MS = 320;
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 const HELP_LINES = [
-  "tweb help — press any key to close",
+  "scrynet help — press any key to close",
+  "[>o<] S C R Y N E T — Browse beyond the pixels.",
+  "Judgment day for bloated browsers.",
   "",
   "o            open URL",
   "/            search in page (Enter confirm, n/N next/prev)",
@@ -421,19 +424,24 @@ function defaultWriteExport(markdown: string, title: string): string {
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/^-+|-+$/g, "") || "page";
   const file = join(process.cwd(), `${slug}.md`);
-  writeFileSync(file, markdown);
+  writeFileSync(file, markdown, { mode: 0o600 });
+  try {
+    chmodSync(file, 0o600);
+  } catch {
+    // Best effort.
+  }
   return file;
 }
 
 /** Terminal browser state machine: tabs, history, search, bookmarks, rendering. */
 export class App {
-  private readonly config: TwebConfig;
+  private readonly config: ScrynetConfig;
   private readonly env: NodeJS.ProcessEnv;
   private readonly home: string;
   private width: number;
   private height: number;
-  private readonly loadPageImpl: (url: string, config: TwebConfig) => Promise<LoadedPage>;
-  private readonly fetchImageImpl: (url: string, config: TwebConfig) => Promise<Uint8Array>;
+  private readonly loadPageImpl: (url: string, config: ScrynetConfig) => Promise<LoadedPage>;
+  private readonly fetchImageImpl: (url: string, config: ScrynetConfig) => Promise<Uint8Array>;
   private readonly protocolValue: ImageProtocol;
   private readonly now: () => number;
   private readonly writeExport: (markdown: string, title: string) => string;
@@ -1864,7 +1872,9 @@ export class App {
         parts.push("\x1b[2m│\x1b[22m");
         col += 1;
       }
-      const raw = `${i + 1}: ${tab.title.length > 0 ? tab.title : tab.url.length > 0 ? tab.url : "New tab"}`;
+      const tabTitle = stripControlChars(tab.title);
+      const tabUrl = stripControlChars(tab.url);
+      const raw = `${i + 1}: ${tabTitle.length > 0 ? tabTitle : tabUrl.length > 0 ? tabUrl : "New tab"}`;
       const active = i === this.activeTabIndex;
       if (active) {
         this.marqueeLabel = raw;
@@ -1981,11 +1991,11 @@ export class App {
   }
 
   private statusLine(): string {
-    const meta = ` ${this.statusInfo()} `;
+    const meta = ` ${stripControlChars(this.statusInfo())} `;
     const budget = Math.max(1, this.width - meta.length - 1);
     const hints = this.hintCandidates();
     const shortest = hints[hints.length - 1] ?? "";
-    const msg = this.modeValue === "search" ? "" : this.message;
+    const msg = this.modeValue === "search" ? "" : stripControlChars(this.message);
     const msgMin = msg.length > 0 ? Math.min(msg.length, 20) + 3 : 0;
     let chosenHint = shortest;
     for (const candidate of hints) {
@@ -1996,7 +2006,7 @@ export class App {
     }
     let left: string;
     if (this.modeValue === "search") {
-      const prompt = `/${this.inputValue}█`;
+      const prompt = `/${stripControlChars(this.inputValue)}█`;
       const hintBudget = Math.max(1, budget - prompt.length - 3);
       const hint = chosenHint.length <= hintBudget ? chosenHint : shortest;
       left = ` ${prompt} · \x1b[2m${hint}\x1b[22m`;
@@ -2016,6 +2026,8 @@ export class App {
   }
 
   private addressRow(tab: Tab): string {
+    const safeUrl = stripControlChars(tab.url);
+    const safeTitle = stripControlChars(tab.title);
     const canBack = tab.historyIndex > 0;
     const canForward = tab.historyIndex >= 0 && tab.historyIndex < tab.history.length - 1;
     const back = canBack ? " ←  " : "\x1b[2m ←  \x1b[22m";
@@ -2025,15 +2037,16 @@ export class App {
     const counter = `[${this.activeTabIndex + 1}/${this.tabList.length}]`;
     let rest: string;
     if (this.modeValue === "address") {
-      const shown = this.addressSelectAll ? `\x1b[7m${this.inputValue}\x1b[27m` : this.inputValue;
+      const safeInput = stripControlChars(this.inputValue);
+      const shown = this.addressSelectAll ? `\x1b[7m${safeInput}\x1b[27m` : safeInput;
       rest = `> ${shown}█  ${counter}`;
     } else if (this.loadingValue) {
       const glyph = SPINNER[this.spinnerIndex % SPINNER.length] ?? "⠋";
-      rest = `\x1b[1m${glyph} Loading\x1b[22m \x1b[2m${this.loadingUrl}\x1b[22m  ${counter}`;
+      rest = `\x1b[1m${glyph} Loading\x1b[22m \x1b[2m${stripControlChars(this.loadingUrl)}\x1b[22m  ${counter}`;
     } else {
-      const label = tab.url.length > 0 ? tab.url : "about:blank";
+      const label = safeUrl.length > 0 ? safeUrl : "about:blank";
       const url = this.modeValue === "normal" ? `\x1b[1m${label}\x1b[22m` : label;
-      const title = tab.title.length > 0 ? `\x1b[2m — ${tab.title}\x1b[22m` : "";
+      const title = safeTitle.length > 0 ? `\x1b[2m — ${safeTitle}\x1b[22m` : "";
       rest = `${url}${title}  ${counter}`;
     }
     return ansiTruncate(prefix + rest, this.width);
@@ -2047,7 +2060,8 @@ export class App {
         "Bookmarks (esc to close)",
         "",
         ...this.bookmarks.map(
-          (bookmark, index) => `${index + 1}. ${bookmark.title} — ${bookmark.url}`,
+          (bookmark, index) =>
+            `${index + 1}. ${stripControlChars(bookmark.title)} — ${stripControlChars(bookmark.url)}`,
         ),
       ];
       return lines
@@ -2142,9 +2156,13 @@ export class App {
     if (modal === null) {
       return rows;
     }
-    const title = ` ${modal.alt.length > 0 ? modal.alt : "image"} — Esc o click fuori per chiudere`;
+    const modalAlt = stripControlChars(modal.alt);
+    const title = ` ${modalAlt.length > 0 ? modalAlt : "image"} — Esc o click fuori per chiudere`;
     rows[0] = { text: truncate(title, this.width), image: null };
-    rows[height - 1] = { text: truncate(` ${modal.url}`, this.width), image: null };
+    rows[height - 1] = {
+      text: truncate(` ${stripControlChars(modal.url)}`, this.width),
+      image: null,
+    };
     if (modal.escape !== null && modal.fit !== null) {
       const rect = this.modalRect();
       if (rect !== null) {
