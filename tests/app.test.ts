@@ -1090,7 +1090,9 @@ describe("App broken image handling", () => {
 });
 
 describe("App loading feedback", () => {
-  it("shows a loading spinner in the status bar while fetching", async () => {
+  const strip = (text: string) => text.replaceAll("\x1b", "").replace(/\[[0-9;]*m/g, "");
+
+  it("shows the spinner on the loading tab and not in the address bar", async () => {
     const deferred: { resolve: (value: LoadedPage) => void } = { resolve: () => {} };
     const { app } = makeApp({
       loadPageImpl: async () =>
@@ -1100,19 +1102,195 @@ describe("App loading feedback", () => {
     });
     const pending = app.openUrl("https://ex.com/slow");
     expect(app.loading).toBe(true);
+    expect(app.activeTab.loading).toBe(true);
+    expect(app.activeTab.loadingUrl).toBe("https://ex.com/slow");
     const first = app.render();
-    expect(first[0]?.text).toContain("Loading");
-    expect(first[0]?.text).toContain("https://ex.com/slow");
-    expect(first[0]?.text).toContain("⠋");
+    expect(first[0]?.text).not.toContain("Loading");
+    expect(strip(first[0]?.text ?? "")).toContain("about:blank");
     expect(first[0]?.text).toContain("←");
-    expect(first.at(-1)?.text ?? "").not.toContain("Loading");
+    expect(strip(first[2]?.text ?? "")).toContain("⠋");
     app.tickSpinner();
     const second = app.render();
-    expect(second[0]?.text).toContain("⠙");
+    expect(strip(second[2]?.text ?? "")).toContain("⠙");
     deferred.resolve({ url: "https://ex.com/slow", article: article(), usedHeadless: false });
     await pending;
     expect(app.loading).toBe(false);
+    expect(app.activeTab.loading).toBe(false);
+    expect(strip(app.render()[2]?.text ?? "")).not.toContain("⠋");
+    expect(strip(app.render()[0]?.text ?? "")).toContain("https://ex.com/slow");
+  });
+
+  it("loads a background tab concurrently while another tab is loading", async () => {
+    const resolvers = new Map<string, (page: LoadedPage) => void>();
+    const { app } = makeApp({
+      loadPageImpl: (url) =>
+        new Promise<LoadedPage>((resolve) => {
+          resolvers.set(url, resolve);
+        }),
+    });
+    const resolve = (url: string, title: string) => {
+      const fn = resolvers.get(url);
+      if (fn === undefined) {
+        throw new Error(`missing resolver for ${url}`);
+      }
+      fn({ url, article: article({ title }), usedHeadless: false });
+      resolvers.delete(url);
+    };
+    const first = app.openUrl("https://slow.example/a");
+    expect(app.activeTab.loading).toBe(true);
+    app.handleKeys("t");
+    app.handleKeys("\x1b");
+    const second = app.openUrl("https://fast.example/b");
+    expect(app.tabs).toHaveLength(2);
+    expect(app.tabs[0]?.loading).toBe(true);
+    expect(app.tabs[1]?.loading).toBe(true);
+    const initial = app.render();
+    expect(strip(initial[2]?.text ?? "").match(/⠋/g)?.length).toBe(2);
+    expect(initial[0]?.text).not.toContain("Loading");
+    expect(strip(initial[0]?.text ?? "")).toContain("about:blank");
+    resolve("https://fast.example/b", "Fast B");
+    await second;
+    expect(app.activeTab.url).toBe("https://fast.example/b");
+    expect(app.activeTab.title).toBe("Fast B");
+    expect(app.activeTab.loading).toBe(false);
+    expect(app.tabs[0]?.loading).toBe(true);
+    const mid = strip(app.render()[2]?.text ?? "");
+    expect(mid).toContain("⠋");
+    expect(mid).toContain("Fast B");
+    expect(strip(app.render()[0]?.text ?? "")).toContain("fast.example");
+    await app.settle();
+    resolve("https://slow.example/a", "Slow A");
+    await first;
+    expect(app.activeTab.url).toBe("https://fast.example/b");
+    expect(app.tabs[0]?.url).toBe("https://slow.example/a");
+    expect(app.tabs[0]?.title).toBe("Slow A");
+    expect(app.tabs[0]?.loading).toBe(false);
+    expect(strip(app.render()[2]?.text ?? "")).not.toContain("⠋");
+  });
+
+  it("keeps the latest same-tab navigation and ignores stale responses", async () => {
+    const calls: Array<{ url: string; resolve: (page: LoadedPage) => void }> = [];
+    const { app } = makeApp({
+      loadPageImpl: (url) =>
+        new Promise<LoadedPage>((resolve) => {
+          calls.push({ url, resolve });
+        }),
+    });
+    const first = app.openUrl("https://ex.com/one");
+    const second = app.openUrl("https://ex.com/two");
+    expect(calls.map((call) => call.url)).toEqual(["https://ex.com/one", "https://ex.com/two"]);
+    expect(app.activeTab.loading).toBe(true);
+    calls[1]?.resolve({
+      url: "https://ex.com/two",
+      article: article({ title: "Two" }),
+      usedHeadless: false,
+    });
+    await second;
+    expect(app.activeTab.url).toBe("https://ex.com/two");
+    expect(app.activeTab.title).toBe("Two");
+    expect(app.activeTab.loading).toBe(false);
+    calls[0]?.resolve({
+      url: "https://ex.com/one",
+      article: article({ title: "One" }),
+      usedHeadless: false,
+    });
+    await first;
+    expect(app.activeTab.url).toBe("https://ex.com/two");
+    expect(app.activeTab.title).toBe("Two");
+    expect(app.activeTab.loading).toBe(false);
+  });
+
+  it("latest reload wins when two reloads overlap on the same tab", async () => {
+    const deferred: Array<(page: LoadedPage) => void> = [];
+    let calls = 0;
+    const { app } = makeApp({
+      loadPageImpl: (url) => {
+        calls += 1;
+        if (calls === 1) {
+          return Promise.resolve({
+            url,
+            article: article({ title: "Initial" }),
+            usedHeadless: false,
+          });
+        }
+        return new Promise<LoadedPage>((resolve) => {
+          deferred.push(resolve);
+        });
+      },
+    });
+    await app.openUrl("https://ex.com/a");
+    expect(app.activeTab.title).toBe("Initial");
+    app.handleKeys("r");
+    app.handleKeys("r");
+    expect(app.activeTab.loading).toBe(true);
+    expect(deferred).toHaveLength(2);
+    deferred[1]?.({
+      url: "https://ex.com/a",
+      article: article({ title: "Reload New" }),
+      usedHeadless: false,
+    });
+    await app.settle();
+    expect(app.activeTab.title).toBe("Reload New");
+    expect(app.activeTab.loading).toBe(false);
+    deferred[0]?.({
+      url: "https://ex.com/a",
+      article: article({ title: "Reload Old" }),
+      usedHeadless: false,
+    });
+    await Promise.resolve();
+    expect(app.activeTab.title).toBe("Reload New");
+    expect(app.activeTab.loading).toBe(false);
+  });
+
+  it("closing a loading tab ignores its late response", async () => {
+    const deferred: { resolve: (page: LoadedPage) => void } = { resolve: () => {} };
+    const { app } = makeApp({
+      loadPageImpl: () =>
+        new Promise<LoadedPage>((resolve) => {
+          deferred.resolve = resolve;
+        }),
+    });
+    const pending = app.openUrl("https://ex.com/slow");
+    app.handleKeys("t");
+    app.handleKeys("\x1b");
+    app.handleKeys("[");
+    expect(app.activeTab.loading).toBe(true);
+    app.handleKeys("w");
+    expect(app.tabs).toHaveLength(1);
+    deferred.resolve({ url: "https://ex.com/slow", article: article(), usedHeadless: false });
+    await pending;
+    expect(app.tabs).toHaveLength(1);
+    expect(app.activeTab.url).toBe("");
+    expect(app.activeTab.loading).toBe(false);
     expect(app.render()[0]?.text ?? "").not.toContain("Loading");
+  });
+
+  it("reports a background tab error only when that tab is active", async () => {
+    const resolvers = new Map<
+      string,
+      { resolve: (page: LoadedPage) => void; reject: (error: Error) => void }
+    >();
+    const { app } = makeApp({
+      loadPageImpl: (url) =>
+        new Promise<LoadedPage>((resolve, reject) => {
+          resolvers.set(url, { resolve, reject });
+        }),
+    });
+    const slow = app.openUrl("https://slow.example/fail");
+    app.handleKeys("t");
+    app.handleKeys("\x1b");
+    const fast = app.openUrl("https://fast.example/ok");
+    resolvers.get("https://fast.example/ok")?.resolve({
+      url: "https://fast.example/ok",
+      article: article({ title: "Fast B" }),
+      usedHeadless: false,
+    });
+    await fast;
+    resolvers.get("https://slow.example/fail")?.reject(new Error("slow failed"));
+    await slow;
+    expect(app.status).not.toContain("slow failed");
+    app.handleKeys("[");
+    expect(app.status).toContain("slow failed");
   });
 });
 

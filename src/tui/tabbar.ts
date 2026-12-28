@@ -5,7 +5,11 @@ import { ansiTruncate, truncate } from "./text.js";
 export interface TabBarTab {
   readonly title: string;
   readonly url: string;
+  readonly loading?: boolean;
+  readonly spinnerIndex?: number;
 }
+
+const TAB_SPINNERS = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"] as const;
 
 export interface TabCell {
   readonly start: number;
@@ -59,7 +63,12 @@ export class TabBar {
     }
     const title = stripControlChars(tab.title);
     const url = stripControlChars(tab.url);
-    return `${index + 1}: ${title.length > 0 ? title : url.length > 0 ? url : "New tab"}`;
+    const label = title.length > 0 ? title : url.length > 0 ? url : "New tab";
+    if (tab.loading === true) {
+      const glyph = TAB_SPINNERS[(tab.spinnerIndex ?? 0) % TAB_SPINNERS.length] ?? "⠋";
+      return `${glyph} ${index + 1}: ${label}`;
+    }
+    return `${index + 1}: ${label}`;
   }
 
   private activeRaw(tabs: readonly TabBarTab[], activeIndex: number): string {

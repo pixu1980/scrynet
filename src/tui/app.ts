@@ -130,6 +130,8 @@ export interface TabView {
   readonly matchIndex: number;
   readonly links: readonly PageLink[];
   readonly images: readonly PageImage[];
+  readonly loading: boolean;
+  readonly loadingUrl: string;
 }
 
 interface Position {
@@ -193,6 +195,13 @@ interface Tab {
   history: string[];
   historySnapshots: (TabSnapshot | undefined)[];
   historyIndex: number;
+  loading: boolean;
+  loadingUrl: string;
+  spinnerIndex: number;
+  navigationVersion: number;
+  pending: Promise<void>;
+  notice: string;
+  closed: boolean;
 }
 
 export interface AppOptions {
@@ -228,6 +237,7 @@ const HELP_LINES = [
   "scrynet help — press any key to close",
   "[>o<] S C R Y N E T — Browse beyond the pixels.",
   "Judgment day for bloated browsers.",
+  "tab spinner  loading is shown on the tab strip, not the address bar",
   "",
   "o            open URL",
   "/            search in page (Enter confirm, n/N next/prev)",
@@ -289,6 +299,13 @@ function blankTab(): Tab {
     history: [],
     historySnapshots: [],
     historyIndex: -1,
+    loading: false,
+    loadingUrl: "",
+    spinnerIndex: 0,
+    navigationVersion: 0,
+    pending: Promise.resolve(),
+    notice: "",
+    closed: false,
   };
 }
 
@@ -318,7 +335,6 @@ export class App {
   private inputValue = "";
   private message = "";
   private quitFlag = false;
-  private pending: Promise<void> = Promise.resolve();
   private bookmarks: Bookmark[];
   private historyEntries: HistoryEntry[];
   private readonly imageEscapes = new Map<string, string | null>();
@@ -344,9 +360,6 @@ export class App {
   private modal: ModalState | null = null;
   private addressSelectAll = false;
   private lastUrlClick: { readonly time: number; readonly column: number } | null = null;
-  private loadingValue = false;
-  private loadingUrl = "";
-  private spinnerIndex = 0;
 
   constructor(options: AppOptions) {
     this.config = options.config;
@@ -396,13 +409,15 @@ export class App {
   }
 
   get loading(): boolean {
-    return this.loadingValue;
+    return this.tabList.some((tab) => tab.loading);
   }
 
-  /** Advance the loading spinner; the terminal calls this while fetching. */
+  /** Advance every loading tab's spinner; the terminal calls this while fetching. */
   tickSpinner(): void {
-    if (this.loadingValue) {
-      this.spinnerIndex = (this.spinnerIndex + 1) % SPINNER.length;
+    for (const tab of this.tabList) {
+      if (tab.loading) {
+        tab.spinnerIndex = (tab.spinnerIndex + 1) % SPINNER.length;
+      }
     }
   }
 
@@ -487,16 +502,34 @@ export class App {
     this.clampScroll();
   }
 
-  private enqueue(task: () => Promise<void> | void): void {
-    this.pending = this.pending.then(task).catch((error: unknown) => {
+  private enqueueTab(tab: Tab, task: () => Promise<void> | void): void {
+    let result: Promise<void> | void;
+    try {
+      result = task();
+    } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      this.message = `Error: ${reason}`;
+      tab.notice = `Error: ${reason}`;
+      if (tab === this.tab) {
+        this.message = tab.notice;
+      }
+      return;
+    }
+    const run = Promise.resolve(result).catch((error: unknown) => {
+      if (tab.closed) {
+        return;
+      }
+      const reason = error instanceof Error ? error.message : String(error);
+      tab.notice = `Error: ${reason}`;
+      if (tab === this.tab) {
+        this.message = tab.notice;
+      }
     });
+    tab.pending = run;
   }
 
-  /** Wait for queued navigation actions (tests and the terminal loop). */
+  /** Wait for the active tab's latest navigation task (tests and terminal loop). */
   async settle(): Promise<void> {
-    await this.pending;
+    await this.tab.pending;
   }
 
   private persistSession(): void {
@@ -548,7 +581,7 @@ export class App {
     const active = this.tab;
     if (active.url.length > 0) {
       const savedScroll = active.scroll;
-      await this.navigate(active.url, { push: false, historyIndex: active.historyIndex });
+      await this.navigate(active, active.url, { push: false, historyIndex: active.historyIndex });
       const maxScroll = Math.max(0, this.tab.doc.length - this.viewportRows());
       this.tab.scroll = Math.max(0, Math.min(savedScroll, maxScroll));
     }
@@ -556,17 +589,20 @@ export class App {
   }
 
   private lazyLoadTab(tab: Tab): void {
-    if (tab.markdown.length > 0 || tab.url.length === 0) {
+    if (tab.markdown.length > 0 || tab.url.length === 0 || tab.loading || tab.closed) {
       return;
     }
     const url = tab.url;
     const historyIndex = tab.historyIndex;
     const savedScroll = tab.scroll;
-    this.enqueue(async () => {
-      if (tab.markdown.length > 0) {
+    this.enqueueTab(tab, async () => {
+      if (tab.closed || tab.markdown.length > 0) {
         return;
       }
-      await this.navigate(url, { push: false, historyIndex });
+      await this.navigate(tab, url, { push: false, historyIndex });
+      if (tab.closed) {
+        return;
+      }
       if (this.tab === tab) {
         const maxScroll = Math.max(0, tab.doc.length - this.viewportRows());
         tab.scroll = Math.max(0, Math.min(savedScroll, maxScroll));
@@ -575,30 +611,54 @@ export class App {
   }
 
   private async navigate(
+    tab: Tab,
     rawUrl: string,
     options: { push: boolean; historyIndex?: number },
   ): Promise<void> {
-    const tab = this.tab;
+    if (tab.closed) {
+      return;
+    }
     let normalized: string;
     try {
       normalized = sanitizeUrl(rawUrl, this.config.trackingParams);
     } catch (error) {
+      if (tab.closed) {
+        return;
+      }
       const reason = error instanceof Error ? error.message : String(error);
-      this.message = `Error: ${reason}`;
+      tab.notice = `Error: ${reason}`;
+      if (tab === this.tab) {
+        this.message = tab.notice;
+      }
       return;
     }
-    this.loadingValue = true;
-    this.loadingUrl = normalized;
+    tab.navigationVersion += 1;
+    const requestVersion = tab.navigationVersion;
+    tab.loading = true;
+    tab.loadingUrl = normalized;
+    tab.spinnerIndex = 0;
     let loaded: LoadedPage;
     try {
       loaded = await this.loadPageImpl(normalized, this.config);
     } catch (error) {
-      this.loadingValue = false;
+      if (tab.closed || tab.navigationVersion !== requestVersion) {
+        return;
+      }
+      tab.loading = false;
+      tab.loadingUrl = "";
       const reason = error instanceof Error ? error.message : String(error);
-      this.message = `Error: ${reason}`;
+      tab.notice = `Error: ${reason}`;
+      if (tab === this.tab) {
+        this.message = tab.notice;
+      }
       return;
     }
-    this.loadingValue = false;
+    if (tab.closed || tab.navigationVersion !== requestVersion) {
+      return;
+    }
+    tab.loading = false;
+    tab.loadingUrl = "";
+    tab.spinnerIndex = 0;
     const markdown = articleToMarkdown(loaded.article);
     const doc = buildDocument(markdown, this.contentWidth(), loaded.article.images, {
       imageRows: this.imageRows(),
@@ -610,7 +670,9 @@ export class App {
         tab.historySnapshots[tab.historyIndex] = { ...previous, scroll: tab.scroll };
       }
     }
-    this.selection = null;
+    if (this.tab === tab) {
+      this.selection = null;
+    }
     tab.focusedLink = null;
     tab.url = loaded.url;
     tab.title = loaded.article.title;
@@ -653,13 +715,17 @@ export class App {
       tab.historyIndex = tab.history.length - 1;
     }
 
-    this.message =
+    const notice =
       loaded.warning ??
       (loaded.source === "mirror"
         ? "Loaded via reader mirror"
         : loaded.usedHeadless
           ? "Rendered with headless fallback."
           : "");
+    tab.notice = notice;
+    if (this.tab === tab) {
+      this.message = notice;
+    }
     this.historyEntries = appendHistory(this.historyEntries, {
       url: loaded.url,
       title: tab.title,
@@ -671,10 +737,17 @@ export class App {
 
   /** Load a URL in the active tab, pushing a new history entry. */
   async openUrl(rawUrl: string): Promise<void> {
-    await this.navigate(rawUrl, { push: true });
+    const tab = this.tab;
+    const run = this.navigate(tab, rawUrl, { push: true });
+    tab.pending = run;
+    await run;
   }
 
   private restoreSnapshot(tab: Tab, index: number, snapshot: TabSnapshot): void {
+    tab.navigationVersion += 1;
+    tab.loading = false;
+    tab.loadingUrl = "";
+    tab.spinnerIndex = 0;
     tab.url = snapshot.url;
     tab.title = snapshot.title;
     tab.markdown = snapshot.markdown;
@@ -693,13 +766,14 @@ export class App {
     tab.historyIndex = index;
     const maxScroll = Math.max(0, tab.doc.length - this.viewportRows());
     tab.scroll = Math.max(0, Math.min(snapshot.scroll, maxScroll));
-    this.selection = null;
-    this.message = "";
-    this.loadingValue = false;
+    tab.notice = "";
+    if (this.tab === tab) {
+      this.selection = null;
+      this.message = "";
+    }
   }
 
-  private async goHistory(delta: number): Promise<void> {
-    const tab = this.tab;
+  private async goHistory(tab: Tab, delta: number): Promise<void> {
     const target = tab.historyIndex + delta;
     const url = tab.history[target];
     if (url === undefined) {
@@ -714,7 +788,7 @@ export class App {
       this.restoreSnapshot(tab, target, snapshot);
       return;
     }
-    await this.navigate(url, { push: false, historyIndex: target });
+    await this.navigate(tab, url, { push: false, historyIndex: target });
   }
 
   private applySearch(query: string): void {
@@ -819,9 +893,9 @@ export class App {
     }
     this.activeTabIndex = Math.max(0, Math.min(index, count - 1));
     this.modeValue = "normal";
-    this.message = "";
-    this.tabBar.reset();
     const tab = this.tab;
+    this.message = tab.notice;
+    this.tabBar.reset();
     this.persistSession();
     this.lazyLoadTab(tab);
   }
@@ -831,6 +905,12 @@ export class App {
       return;
     }
     this.selection = null;
+    const closing = this.tabList[index];
+    if (closing !== undefined) {
+      closing.closed = true;
+      closing.loading = false;
+      closing.loadingUrl = "";
+    }
     if (this.tabList.length === 1) {
       this.tabList[0] = blankTab();
       this.activeTabIndex = 0;
@@ -875,12 +955,13 @@ export class App {
   }
 
   private followLink(index: number): void {
-    const link = this.tab.links.find((candidate) => candidate.index === index);
+    const tab = this.tab;
+    const link = tab.links.find((candidate) => candidate.index === index);
     if (link === undefined) {
       this.message = `No link ${index} on this page`;
       return;
     }
-    this.enqueue(() => this.navigate(link.url, { push: true }));
+    this.enqueueTab(tab, () => this.navigate(tab, link.url, { push: true }));
   }
 
   private handleAddressKey(key: Key): void {
@@ -891,12 +972,13 @@ export class App {
       return;
     }
     if (key.name === "enter") {
+      const tab = this.tab;
       const value = this.inputValue;
       this.inputValue = "";
       this.addressSelectAll = false;
       this.modeValue = "normal";
       if (value.trim().length > 0) {
-        this.enqueue(() => this.navigate(value, { push: true }));
+        this.enqueueTab(tab, () => this.navigate(tab, value, { push: true }));
       }
       return;
     }
@@ -946,10 +1028,11 @@ export class App {
       return;
     }
     if (key.name === "char" && /^[1-9]$/.test(key.char)) {
+      const tab = this.tab;
       const bookmark = this.bookmarks[Number(key.char) - 1];
       this.modeValue = "normal";
       if (bookmark !== undefined) {
-        this.enqueue(() => this.navigate(bookmark.url, { push: true }));
+        this.enqueueTab(tab, () => this.navigate(tab, bookmark.url, { push: true }));
       }
     }
   }
@@ -1018,17 +1101,20 @@ export class App {
         return;
       }
       if (char === "b") {
-        this.enqueue(() => this.goHistory(-1));
+        const tab = this.tab;
+        this.enqueueTab(tab, () => this.goHistory(tab, -1));
         return;
       }
       if (char === "f") {
-        this.enqueue(() => this.goHistory(1));
+        const tab = this.tab;
+        this.enqueueTab(tab, () => this.goHistory(tab, 1));
         return;
       }
       if (char === "r") {
-        const url = this.tab.url;
+        const tab = this.tab;
+        const url = tab.url;
         if (url.length > 0) {
-          this.enqueue(() => this.navigate(url, { push: false }));
+          this.enqueueTab(tab, () => this.navigate(tab, url, { push: false }));
         }
         return;
       }
@@ -1091,9 +1177,11 @@ export class App {
     } else if (name === "end") {
       this.tab.scroll = this.maxScroll();
     } else if (name === "left") {
-      this.enqueue(() => this.goHistory(-1));
+      const tab = this.tab;
+      this.enqueueTab(tab, () => this.goHistory(tab, -1));
     } else if (name === "right") {
-      this.enqueue(() => this.goHistory(1));
+      const tab = this.tab;
+      this.enqueueTab(tab, () => this.goHistory(tab, 1));
     } else if (name === "tab") {
       this.focusLink(1);
     } else if (name === "shift-tab") {
@@ -1158,9 +1246,10 @@ export class App {
       return;
     }
     if (key.name === "ctrl-r") {
-      const url = this.tab.url;
+      const tab = this.tab;
+      const url = tab.url;
       if (url.length > 0) {
-        this.enqueue(() => this.navigate(url, { push: false }));
+        this.enqueueTab(tab, () => this.navigate(tab, url, { push: false }));
       }
       return;
     }
@@ -1432,23 +1521,24 @@ export class App {
       return;
     }
     if (row === 0) {
-      const layout = this.topBarLayout(this.tab);
+      const tab = this.tab;
+      const layout = this.topBarLayout(tab);
       if (column >= NAV_BACK_START && column < NAV_BACK_START + NAV_BUTTON_WIDTH) {
         if (layout.backEnabled) {
-          this.enqueue(() => this.goHistory(-1));
+          this.enqueueTab(tab, () => this.goHistory(tab, -1));
         }
         return;
       }
       if (column >= NAV_FORWARD_START && column < NAV_FORWARD_START + NAV_BUTTON_WIDTH) {
         if (layout.forwardEnabled) {
-          this.enqueue(() => this.goHistory(1));
+          this.enqueueTab(tab, () => this.goHistory(tab, 1));
         }
         return;
       }
       if (column >= NAV_RELOAD_START && column < NAV_RELOAD_START + NAV_BUTTON_WIDTH) {
-        const url = this.tab.url;
+        const url = tab.url;
         if (layout.reloadEnabled && url.length > 0) {
-          this.enqueue(() => this.navigate(url, { push: false }));
+          this.enqueueTab(tab, () => this.navigate(tab, url, { push: false }));
         }
         return;
       }
@@ -1484,7 +1574,8 @@ export class App {
     if (hit === undefined) {
       return;
     }
-    this.enqueue(() => this.navigate(hit.url, { push: true }));
+    const tab = this.tab;
+    this.enqueueTab(tab, () => this.navigate(tab, hit.url, { push: true }));
   }
 
   private handleMouseRelease(row: number, column: number): void {
@@ -2066,11 +2157,12 @@ export class App {
   }
 
   private navigateSiteRoot(): void {
-    const root = siteRootForUrl(this.tab.url);
+    const tab = this.tab;
+    const root = siteRootForUrl(tab.url);
     if (root === null) {
       return;
     }
-    this.enqueue(() => this.navigate(root, { push: true }));
+    this.enqueueTab(tab, () => this.navigate(tab, root, { push: true }));
   }
 
   private openSettings(): void {
@@ -2177,12 +2269,6 @@ export class App {
       const shown = this.addressSelectAll ? `\x1b[7m${safeInput}\x1b[27m` : safeInput;
       const prompt = theme.colored ? paintRole(theme, "brand", ">") : ">";
       content = `${prompt} ${shown}█`;
-    } else if (this.loadingValue) {
-      const glyph = SPINNER[this.spinnerIndex % SPINNER.length] ?? "⠋";
-      const loadingUrl = stripControlChars(this.loadingUrl);
-      content = theme.colored
-        ? `\x1b[1m${paintRole(theme, "brand", `${glyph} Loading`)}\x1b[22m ${paintRole(theme, "secondary", loadingUrl)}`
-        : `\x1b[1m${glyph} Loading\x1b[22m \x1b[2m${loadingUrl}\x1b[22m`;
     } else {
       const label = safeUrl.length > 0 ? safeUrl : "about:blank";
       const labelStyled = theme.colored ? paintRole(theme, "foreground", label) : label;

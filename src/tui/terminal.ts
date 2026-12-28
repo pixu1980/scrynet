@@ -227,11 +227,16 @@ export function runTerminal(app: App): Promise<void> {
       });
     };
 
+    let wasLoading = false;
     const spinnerTimer = setInterval(() => {
-      if (app.loading) {
+      const nowLoading = app.loading;
+      if (nowLoading) {
         app.tickSpinner();
+      }
+      if (nowLoading || wasLoading) {
         paint();
       }
+      wasLoading = nowLoading;
     }, 90);
 
     const marqueeTimer = setInterval(() => {

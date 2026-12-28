@@ -83,7 +83,7 @@ scrynet --help / --version
 | `o` / `Ctrl-L` / click URL bar | edit the current URL (prefilled); double-click selects all, Backspace/Delete clears |
 | click `←` `→` `↻` on top bar | back / forward / reload (dimmed when unavailable) |
 | `b` `f` | back / forward (restores cached rendered snapshot per tab) |
-| `Ctrl-R` | reload current page (top URL bar shows `⠋ Loading <url>`) |
+| `Ctrl-R` | reload current page (spinner is shown on the loading tab in the tab strip) |
 | `j` `k` `d` `u` `g` `G` / `Space` | scroll line / page / top / bottom |
 | `/` | search in page (`Enter` confirm, `n`/`N` next/prev) |
 | `Tab` / `Shift-Tab` | focus next / previous link or linked image (highlighted placeholder, scrolls into view) |
