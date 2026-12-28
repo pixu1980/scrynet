@@ -54,7 +54,7 @@ describe("untrusted control character stripping", () => {
     expect(serialized).not.toContain("\\u0007");
     expect(serialized).not.toContain("\\u001b");
     expect(serialized).not.toContain("\\u009b");
-    expect(page.title).toContain("Head");
+    expect(page.title).toBe("Ti[31mtle");
     expect(page.links[0]?.text).toContain("Link");
     expect(page.images[0]?.alt).toContain("Alt");
   });

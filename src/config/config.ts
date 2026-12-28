@@ -28,7 +28,6 @@ export const BUILTIN_BLOCKLIST: readonly string[] = [
   "[class*='social-share']",
   "[class*='newsletter']",
   "nav",
-  "footer",
 ];
 
 /** Query parameters stripped from every URL before fetching or navigating. */

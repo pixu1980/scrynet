@@ -199,3 +199,99 @@ describe("portal listing fallback", () => {
     expect(page.text).not.toContain("Sidebar item");
   });
 });
+
+describe("dout.dev-like feed and post extraction", () => {
+  const cards = Array.from({ length: 6 }, (_, i) => {
+    const post = `/posts/2026-09-0${i + 1}-post-${i}.html`;
+    const tag = `/tags/topic-${i % 3}.html`;
+    return `<li data-post-feed-item>
+      <article data-post-card>
+        <header data-post-card-header>
+          <p data-post-card-meta><time>September ${i + 1}, 2026</time></p>
+          <h3 data-post-card-title><a href="${post}">Feed Post Title ${i}</a></h3>
+        </header>
+        <p data-post-card-excerpt>Excerpt ${i} with enough words to look like a real article summary paragraph in the feed.</p>
+        <footer data-post-card-footer><ul data-post-card-tags><li><a data-tag href="${tag}">topic ${i % 3}</a></li></ul></footer>
+      </article>
+    </li>`;
+  }).join("");
+  const doutHome = `<!doctype html><html><head><title>dout.dev</title></head><body>
+    <header role="banner" data-site-header>
+      <a data-brand href="/">dout.dev</a>
+      <nav id="mainmenu"><ul><li><a href="/archive.html">Site Nav Archive</a></li></ul></nav>
+    </header>
+    <main id="main">
+      <section data-hero-disclaimer>
+        <h1>Featured Story Heading</h1>
+        <p>${"About this space with a long community disclaimer paragraph that should not dominate the listing heuristics. ".repeat(5)}</p>
+      </section>
+      <section data-popular-topics><p>Popular Topics</p>
+        <div data-tag-list><a data-tag href="/tags/css.html">css</a><a data-tag href="/tags/frontend.html">frontend</a>
+        <a data-tag href="/tags/accessibility.html">accessibility</a></div>
+      </section>
+      <section data-post-feed-shell>
+        <header data-reveal><p data-eyebrow>Recent Articles</p>
+          <section><a data-text-link href="/archive.html">See the full archive</a></section>
+        </header>
+        <ul data-post-feed>${cards}</ul>
+      </section>
+    </main>
+    <footer>Copyright site footer</footer>
+  </body></html>`;
+
+  it("keeps card/feed headers and footer tag links while pruning site chrome", () => {
+    const page = extractPage(doutHome, "https://dout.dev/", BUILTIN_BLOCKLIST);
+    expect(page.title).toBe("dout.dev");
+    expect(page.text).toContain("Recent Articles");
+    expect(page.text).toContain("Popular Topics");
+    expect(page.text).toContain("Feed Post Title 0");
+    expect(page.text).toContain("Feed Post Title 5");
+    expect(page.text).not.toContain("Site Nav Archive");
+    expect(page.text).not.toContain("Copyright site footer");
+    for (let i = 0; i < 6; i += 1) {
+      expect(
+        page.links.some((link) => link.url.endsWith(`/posts/2026-09-0${i + 1}-post-${i}.html`)),
+      ).toBe(true);
+      expect(page.links.some((link) => link.url.endsWith(`/tags/topic-${i % 3}.html`))).toBe(true);
+    }
+    expect(page.links.some((link) => link.url === "https://dout.dev/tags/css.html")).toBe(true);
+    expect(page.links.some((link) => link.url === "https://dout.dev/tags/frontend.html")).toBe(
+      true,
+    );
+    expect(page.links.some((link) => link.url === "https://dout.dev/archive.html")).toBe(true);
+  });
+
+  it("prunes only site-level headers and keeps content headers with headings or links", () => {
+    const html = `<html><body>
+      <header class="site-header"><div>Site Brand</div><nav><a href="/nav">Nav</a></nav></header>
+      <main>
+        <section><header data-post-card-header><h3><a href="/post">Card Header Title</a></h3></header></section>
+        <section><header data-reveal><p>Recent Articles</p><a href="/archive.html">Archive</a></header></section>
+      </main>
+    </body></html>`;
+    const { document } = parseHTML(html);
+    pruneBoilerplate(document as unknown as Document);
+    const text = (document.documentElement?.textContent ?? "").replace(/\s+/g, " ");
+    expect(text).toContain("Card Header Title");
+    expect(text).toContain("Recent Articles");
+    expect(text).toContain("Archive");
+    expect(text).not.toContain("Site Brand");
+    expect(text).not.toContain("/nav");
+  });
+
+  it("uses the meaningful document title instead of a content subheading on post pages", () => {
+    const html = `<!doctype html><html><head>
+      <title>Classless CSS: Attributes as a Component API</title>
+    </head><body>
+      <main><article>
+        <header><h1>Classless CSS: Attributes as a Component API</h1></header>
+        <p>${"Introductory prose that explains the component architecture in enough detail for Readability to keep this article body as the main content. ".repeat(6)}</p>
+        <h2>A Class List Is an Unordered Bag of Tokens</h2>
+        <p>${"Subheading body paragraph with real content and a link to <a href='/related'>related material</a> for the reader. ".repeat(6)}</p>
+      </article></main>
+    </body></html>`;
+    const page = extractPage(html, "https://dout.dev/posts/classless.html", BUILTIN_BLOCKLIST);
+    expect(page.title).toBe("Classless CSS: Attributes as a Component API");
+    expect(page.text).toContain("A Class List Is an Unordered Bag of Tokens");
+  });
+});

@@ -74,11 +74,21 @@ export function pruneBoilerplate(document: Document): number {
       role === "search" ||
       role === "complementary" ||
       hidden;
-    const tagHeaderNoise =
+    const contentHeader =
       tag === "HEADER" &&
-      element.querySelector("h1") === null &&
-      element.querySelector("article") === null;
+      (element.querySelector("h1, h2, h3, h4, h5, h6") !== null ||
+        element.querySelector("a[href]") !== null ||
+        (element.parentElement !== null &&
+          element.parentElement.closest("main, article, section") !== null));
+    const tagHeaderNoise = tag === "HEADER" && !contentHeader;
+    const contentFooter =
+      tag === "FOOTER" &&
+      element.parentElement !== null &&
+      element.parentElement.closest("article") !== null;
     const classNoise = isNoiseClassElement(element);
+    if (contentFooter) {
+      continue;
+    }
     if (!tagNoise && !tagHeaderNoise && !classNoise) {
       continue;
     }

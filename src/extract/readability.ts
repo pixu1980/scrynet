@@ -87,6 +87,99 @@ function collectImages(document: Document, pageUrl: string): PageImage[] {
   return images;
 }
 
+function normalizedText(value: string | null | undefined): string {
+  return (value ?? "").replace(/\s+/g, " ").trim();
+}
+
+function textLength(element: Element | null): number {
+  return normalizedText(element?.textContent).length;
+}
+
+function findMainContainer(document: Document): Element | null {
+  for (const selector of ["main", "[role='main']", "#main", "#content", "#maincontent"]) {
+    const candidate = document.querySelector(selector);
+    if (candidate !== null) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+const CARD_SELECTOR =
+  "article, [data-post-card], [data-post-feed-item], .article-card, .post-card, .news-item, .card";
+
+function countCardItems(root: Element): number {
+  const seen = new Set<Element>();
+  for (const element of Array.from(root.querySelectorAll(CARD_SELECTOR))) {
+    if (element.querySelector("a[href]") === null) {
+      continue;
+    }
+    seen.add(element);
+  }
+  return seen.size;
+}
+
+function countHtmlLinks(html: string): number {
+  if (html.trim().length === 0) {
+    return 0;
+  }
+  return parseDocument(`<html><body>${html}</body></html>`).querySelectorAll("a[href]").length;
+}
+
+function metaSiteName(document: Document): string {
+  for (const selector of ["meta[property='og:site_name']", "meta[name='application-name']"]) {
+    const content = document.querySelector(selector)?.getAttribute("content");
+    const name = normalizedText(content);
+    if (name.length > 0) {
+      return name;
+    }
+  }
+  return "";
+}
+
+function isGenericTitle(title: string, pageUrl: string, siteName: string): boolean {
+  const normalized = normalizedText(title).toLowerCase();
+  if (normalized.length === 0) {
+    return true;
+  }
+  try {
+    const host = new URL(pageUrl).hostname.toLowerCase();
+    const bareHost = host.replace(/^www\./, "");
+    if (normalized === host || normalized === bareHost) {
+      return true;
+    }
+  } catch {
+    // Keep checking the other generic signals when the URL is malformed.
+  }
+  if (siteName.length > 0 && normalized === siteName.toLowerCase()) {
+    return true;
+  }
+  return /^(untitled( document)?|site title|site name|home|homepage|index|welcome|blog|page)$/.test(
+    normalized,
+  );
+}
+
+function snapshotRoot(element: Element | null): RootSnapshot | null {
+  if (element === null) {
+    return null;
+  }
+  return {
+    linkCount: element.querySelectorAll("a[href]").length,
+    textLength: textLength(element),
+    cardCount: countCardItems(element),
+    html: element.innerHTML,
+    text: stripControlChars((element.textContent ?? "").trim()),
+  };
+}
+
+interface RootSnapshot {
+  readonly linkCount: number;
+  readonly textLength: number;
+  readonly cardCount: number;
+  readonly html: string;
+  readonly text: string;
+}
+
 /** Extract the readable main content and its links/images from an HTML page. */
 function absolutizeUrls(document: Document, pageUrl: string): void {
   for (const anchor of Array.from(document.querySelectorAll("a[href]"))) {
@@ -121,21 +214,25 @@ export function extractPage(
   }
   const document = parseDocument(html);
   const documentTitle = safeDocumentTitle(document);
+  const siteName = metaSiteName(document);
   pruneBoilerplate(document);
   stripElements(document, selectors);
 
-  const prunedRootText = (document.documentElement?.textContent ?? "").replace(/\s+/g, " ").trim();
+  const prunedRootText = normalizedText(document.documentElement?.textContent);
   const prunedLength = prunedRootText.length;
   const prunedLinks = document.querySelectorAll("a[href]").length;
   const paragraphLength = Array.from(document.querySelectorAll("p")).reduce(
     (total, paragraph) => total + (paragraph.textContent ?? "").trim().length,
     0,
   );
+  const bodySnapshot = snapshotRoot(document.body);
+  const mainSnapshot = snapshotRoot(findMainContainer(document));
 
   let contentHtml = "";
   let title = "";
   let text = "";
   try {
+    // Readability mutates the parsed document, so keep the pruned snapshots above.
     const reader = new Readability(document, { charThreshold: 0, keepClasses: false });
     const article = reader.parse();
     if (article !== null && typeof article.content === "string") {
@@ -147,40 +244,37 @@ export function extractPage(
     contentHtml = "";
   }
 
-  // Portal/listing pages (div-soup feeds, few paragraphs, many links) make
-  // Readability keep only one featured block. Detect the low coverage and
-  // fall back to the pruned main container so every feed card survives.
-  const articleLength = text.replace(/\s+/g, " ").trim().length;
-  const listingLike =
+  // Listing/feed pages (div-soup feeds, many cards) make Readability keep only
+  // a featured block. Detect the low link/text coverage and fall back to the
+  // pruned main container so every feed/tag link survives.
+  const articleLength = normalizedText(text).length;
+  const extractedLinkCount = countHtmlLinks(contentHtml);
+  const mainListing =
+    mainSnapshot !== null &&
+    mainSnapshot.cardCount >= 5 &&
+    mainSnapshot.linkCount >= 5 &&
+    (extractedLinkCount < mainSnapshot.linkCount * 0.7 ||
+      articleLength < mainSnapshot.textLength * 0.5);
+  const legacyListing =
     prunedLength > 0 &&
     prunedLinks >= 12 &&
     paragraphLength < prunedLength * 0.25 &&
     articleLength < prunedLength * 0.5;
+  const listingLike = legacyListing || mainListing;
 
   if (contentHtml.length === 0 || text.length === 0 || listingLike) {
-    const body = document.documentElement === null ? null : document.body;
-    let root: Element | null = body;
-    if (body !== null) {
-      const bodyTextLength = (body.textContent ?? "").replace(/\s+/g, " ").trim().length;
-      const candidates = ["main", "[role='main']", "#main", "#content", "#maincontent"];
-      for (const selector of candidates) {
-        const candidate = document.querySelector(selector);
-        if (candidate === null) {
-          continue;
-        }
-        const candidateLinks = candidate.querySelectorAll("a[href]").length;
-        const candidateTextLength = (candidate.textContent ?? "")
-          .replace(/\s+/g, " ")
-          .trim().length;
-        if (candidateLinks >= prunedLinks * 0.7 && candidateTextLength >= bodyTextLength * 0.7) {
-          root = candidate;
-          break;
-        }
-      }
+    let root = bodySnapshot;
+    const mainCoversPage =
+      mainSnapshot !== null &&
+      (mainListing ||
+        (mainSnapshot.linkCount >= prunedLinks * 0.7 &&
+          (bodySnapshot === null || mainSnapshot.textLength >= bodySnapshot.textLength * 0.7)));
+    if (mainCoversPage && mainSnapshot !== null) {
+      root = mainSnapshot;
     }
-    contentHtml = root?.innerHTML ?? "";
-    text = stripControlChars((root?.textContent ?? "").trim());
-    title = documentTitle.length > 0 ? documentTitle : firstHeading(document);
+    contentHtml = root?.html ?? "";
+    text = stripControlChars(root?.text ?? "");
+    title = documentTitle;
   }
 
   let links: PageLink[] = [];
@@ -200,17 +294,14 @@ export function extractPage(
     images = collectImages(content, pageUrl);
     heading = firstHeading(content);
   }
-  const extractedTitle = title.length > 0 ? title : documentTitle;
 
   const safeHeading = stripControlChars(heading);
-  const safeTitle = stripControlChars(extractedTitle);
+  const baseTitle = stripControlChars(title.length > 0 ? title : documentTitle);
+  const genericTitle = isGenericTitle(baseTitle, pageUrl, siteName);
+  const useHeading =
+    safeHeading.length > 0 && (baseTitle.length === 0 || (!listingLike && genericTitle));
   return {
-    title:
-      safeHeading.length > 0 && (safeTitle.length === 0 || safeTitle === documentTitle)
-        ? safeHeading
-        : safeTitle.length > 0
-          ? safeTitle
-          : stripControlChars(pageUrl),
+    title: useHeading ? safeHeading : baseTitle.length > 0 ? baseTitle : stripControlChars(pageUrl),
     html: stripControlChars(contentHtml),
     text: stripControlChars(text),
     links,
