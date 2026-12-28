@@ -4,19 +4,15 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { BRAND } from "../src/brand.js";
 import { runCli } from "../src/index.js";
-import {
-  brandWordmark,
-  MIN_SPLASH_MS,
-  runStartupScreen,
-  startupBanner,
-} from "../src/tui/startup.js";
+import { brandWordmark, MIN_SPLASH_MS, runStartupSplash, splashLines } from "../src/tui/startup.js";
 
-function captureOutput(columns = 80) {
+function captureOutput(columns = 80, rows = 24, isTTY = true) {
   const chunks: string[] = [];
   return {
     chunks,
-    isTTY: true,
+    isTTY,
     columns,
+    rows,
     write: (text: string) => {
       chunks.push(text);
     },
@@ -24,26 +20,40 @@ function captureOutput(columns = 80) {
   };
 }
 
-describe("branded startup screen", () => {
-  it("picks wide, compact or micro wordmark by width with tagline", () => {
+describe("ScryNet TUI loading view", () => {
+  it("picks wide, compact or micro wordmark by width with ScryNet and tagline", () => {
     expect(brandWordmark(100)).toBe(BRAND.marks.wide);
     expect(brandWordmark(40)).toBe(BRAND.marks.compact);
     expect(brandWordmark(20)).toBe(BRAND.marks.micro);
-    const banner = startupBanner(100, false);
-    expect(banner).toContain(BRAND.marks.wide);
-    expect(banner).toContain("Judgment day for bloated browsers.");
+    const lines = splashLines(
+      100,
+      30,
+      [{ label: "Load configuration", state: "ok", spinner: "|" }],
+      false,
+    );
+    const text = lines.join("\n");
+    expect(text).toContain(BRAND.marks.wide);
+    expect(text).toContain("ScryNet");
+    expect(text).toContain("Judgment day for bloated browsers.");
+    expect(text).toContain("[OK] Load configuration");
   });
 
-  it("runs real tasks, prints OK lines and waits the minimum 500 ms dwell", async () => {
-    const output = captureOutput();
+  it("renders inside the alternate screen, keeps first-paint dwell >= 800 ms and no stderr", async () => {
+    const output = captureOutput(100, 30);
     const order: string[] = [];
-    let clock = 1000;
+    let clock = 0;
     const slept: number[] = [];
-    await runStartupScreen({
+    let firstPaintTime = -1;
+    await runStartupSplash({
       output,
       env: {},
-      now: () => clock,
-      sleep: async (ms) => {
+      now: () => {
+        if (firstPaintTime < 0 && output.text().includes("ScryNet")) {
+          firstPaintTime = clock;
+        }
+        return clock;
+      },
+      sleep: async (ms: number) => {
         slept.push(ms);
         clock += ms;
       },
@@ -52,43 +62,46 @@ describe("branded startup screen", () => {
           label: "Load configuration",
           run: () => {
             order.push("config");
-            return "cfg";
+            clock += 100;
           },
         },
         {
           label: "Restore session",
-          run: async () => {
+          run: () => {
             order.push("session");
-            return "sess";
+            clock += 100;
           },
         },
         {
           label: "Fetch initial page",
-          run: async () => {
+          run: () => {
             order.push("fetch");
+            clock += 100;
           },
         },
       ],
     });
     expect(order).toEqual(["config", "session", "fetch"]);
-    expect(slept).toEqual([MIN_SPLASH_MS]);
+    expect(slept).toEqual([MIN_SPLASH_MS - 300]);
+    expect(MIN_SPLASH_MS).toBeGreaterThanOrEqual(800);
     const text = output.text();
+    expect(text).toContain("\x1b[?1049h");
+    expect(text).toContain("\x1b[?1049l");
     expect(text).toContain("ScryNet");
-    expect(text).toContain("Judgment day for bloated browsers.");
     expect(text).toContain("[OK] Load configuration");
     expect(text).toContain("[OK] Restore session");
     expect(text).toContain("[OK] Fetch initial page");
   });
 
-  it("does not sleep extra when initializers already exceed 500 ms", async () => {
+  it("does not sleep extra when init exceeds the dwell and animates task status", async () => {
     const output = captureOutput();
     let clock = 0;
     const slept: number[] = [];
-    await runStartupScreen({
+    await runStartupSplash({
       output,
       env: {},
       now: () => clock,
-      sleep: async (ms) => {
+      sleep: async (ms: number) => {
         slept.push(ms);
         clock += ms;
       },
@@ -96,39 +109,61 @@ describe("branded startup screen", () => {
         {
           label: "Fetch initial page",
           run: async () => {
-            clock += 700;
+            clock += 900;
           },
         },
       ],
     });
     expect(slept).toEqual([]);
+    expect(output.text()).toContain("[OK] Fetch initial page");
   });
 
-  it("uses a plain ASCII banner without ANSI for NO_COLOR and TERM=dumb but still dwells 500 ms", async () => {
+  it("uses plain ASCII with no SGR color codes for NO_COLOR and TERM=dumb, still >= 800 ms", async () => {
     for (const env of [{ NO_COLOR: "1" }, { TERM: "dumb" }]) {
-      const output = captureOutput(100);
+      const output = captureOutput(100, 30);
       const slept: number[] = [];
-      await runStartupScreen({
+      await runStartupSplash({
         output,
         env,
         now: () => 0,
-        sleep: async (ms) => {
+        sleep: async (ms: number) => {
           slept.push(ms);
         },
         tasks: [{ label: "Load configuration", run: () => {} }],
       });
-      const text = output.text();
-      expect(text).not.toContain("\x1b");
+      const text = output.text().replaceAll("\r\n", "\n");
+      expect(output.text().replaceAll("\x1b", "")).not.toMatch(/\[[0-9;]*m/);
       expect(text).toContain(BRAND.marks.wide);
       expect(text).toContain("Judgment day for bloated browsers.");
       expect(slept).toEqual([MIN_SPLASH_MS]);
     }
   });
 
-  it("reports failures and propagates the error", async () => {
+  it("produces zero escape bytes when output is not a TTY", async () => {
+    for (const isTTY of [undefined, false]) {
+      const base = captureOutput(80, 24, false);
+      const { isTTY: _omitted, ...rest } = base;
+      const output = isTTY === undefined ? rest : { ...rest, isTTY: false };
+      const slept: number[] = [];
+      await runStartupSplash({
+        output,
+        env: {},
+        now: () => 0,
+        sleep: async (ms: number) => {
+          slept.push(ms);
+        },
+        tasks: [{ label: "Load configuration", run: () => {} }],
+      });
+      expect(output.text()).not.toContain("\x1b");
+      expect(output.text()).toContain("[OK] Load configuration");
+      expect(slept).toEqual([MIN_SPLASH_MS]);
+    }
+  });
+
+  it("reports failures in the loading view and propagates the error", async () => {
     const output = captureOutput();
     await expect(
-      runStartupScreen({
+      runStartupSplash({
         output,
         env: {},
         now: () => 0,
@@ -144,22 +179,25 @@ describe("branded startup screen", () => {
       }),
     ).rejects.toThrow("network down");
     expect(output.text()).toContain("[FAIL] Fetch initial page");
+    expect(output.text()).toContain("\x1b[?1049l");
   });
 });
 
-describe("CLI startup integration", () => {
-  function baseDeps() {
+describe("CLI TUI splash integration", () => {
+  function baseDeps(isTTY = true) {
     const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "scrynet-startup-")) };
-    const startup = captureOutput(80);
+    const startup = captureOutput(80, 24);
     const out: string[] = [];
+    const err: string[] = [];
     return {
       env,
       startup,
       out,
+      err,
       deps: {
         env,
         home: "/home/u",
-        isTTY: true,
+        isTTY,
         startupOutput: startup,
         now: () => 0,
         sleep: async () => {},
@@ -171,21 +209,25 @@ describe("CLI startup integration", () => {
         write: (text: string) => {
           out.push(text);
         },
-        writeError: () => {},
+        writeError: (text: string) => {
+          err.push(text);
+        },
         runTerminalImpl: async () => {},
       },
     };
   }
 
-  it("shows the splash with real tasks on interactive TUI launch", async () => {
-    const { deps, startup } = baseDeps();
+  it("shows full-screen TUI splash in alternate screen with real tasks, nothing on stderr", async () => {
+    const { deps, startup, err } = baseDeps();
     const code = await runCli(["https://ex.com/a"], deps);
     expect(code).toBe(0);
     const text = startup.text();
+    expect(text).toContain("\x1b[?1049h");
     expect(text).toContain("ScryNet");
     expect(text).toContain("[OK] Load configuration");
     expect(text).toContain("[OK] Restore session");
     expect(text).toContain("[OK] Fetch initial page");
+    expect(err.join("")).toBe("");
     expect(deps.loadPageImpl).toHaveBeenCalledWith("https://ex.com/a", expect.anything());
   });
 
@@ -202,8 +244,7 @@ describe("CLI startup integration", () => {
     expect(await runCli(["--version"], versionRun.deps)).toBe(0);
     expect(versionRun.startup.chunks).toEqual([]);
 
-    const nonTTY = baseDeps();
-    nonTTY.deps.isTTY = false;
+    const nonTTY = baseDeps(false);
     expect(await runCli(["https://ex.com/a"], nonTTY.deps)).toBe(1);
     expect(nonTTY.startup.chunks).toEqual([]);
   });

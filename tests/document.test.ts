@@ -406,3 +406,25 @@ describe("adjacent emphasis in rendered list items", () => {
     }
   });
 });
+
+describe("linked image doc lines", () => {
+  it("preserves the link index on the image row", () => {
+    const images = [{ index: 1, alt: "Photo", url: "https://ex.com/photo.png" }];
+    const doc = buildDocument("[![Photo](https://ex.com/photo.png)][7]", 80, images, {
+      imageRows: 0,
+    });
+    expect(doc[0]?.style).toBe("image");
+    expect(doc[0]?.image).toEqual(images[0]);
+    expect(doc[0]?.linkIndex).toBe(7);
+  });
+
+  it("focuses an image placeholder with bold+reverse when focusedImage is set", () => {
+    const rendered = renderLine("[image: Photo]", {
+      style: "image",
+      links: [],
+      focusedImage: true,
+    });
+    expect(rendered).toContain("\x1b[1;7m");
+    expect(rendered).toContain("[image: Photo]");
+  });
+});

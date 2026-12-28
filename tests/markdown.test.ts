@@ -222,3 +222,16 @@ describe("list item block children and metadata joins", () => {
     expect(mdOf("<ul><li>item<ul><li>sub</li></ul></li></ul>")).toContain("- item\n  - sub");
   });
 });
+
+describe("linked images", () => {
+  it("keeps the link reference for an image-only anchor so it can be focused", () => {
+    const md = articleToMarkdown({
+      title: "T",
+      html: '<p><a href="https://ex.com/photo-page"><img src="https://ex.com/photo.png" alt="Photo"></a></p>',
+      text: "Photo",
+      links: [{ index: 1, text: "Photo", url: "https://ex.com/photo-page" }],
+      images: [],
+    });
+    expect(md).toContain("[![Photo](https://ex.com/photo.png)][1]");
+  });
+});

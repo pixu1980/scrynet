@@ -59,6 +59,23 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
+function stateFile(env: NodeJS.ProcessEnv, home: string, filename: string): string {
+  return join(resolveStateDir(env, home), filename);
+}
+
+function loadState<T>(
+  env: NodeJS.ProcessEnv,
+  home: string,
+  filename: string,
+  parse: (raw: unknown) => T,
+): T {
+  return parse(readJson(stateFile(env, home, filename)));
+}
+
+function saveState(env: NodeJS.ProcessEnv, home: string, filename: string, value: unknown): void {
+  writeJson(stateFile(env, home, filename), value);
+}
+
 function parseHistory(raw: unknown): HistoryEntry[] {
   if (!Array.isArray(raw)) {
     return [];
@@ -101,8 +118,7 @@ export function loadHistory(
   env: NodeJS.ProcessEnv = process.env,
   home: string = homedir(),
 ): HistoryEntry[] {
-  const file = join(resolveStateDir(env, home), "history.json");
-  return parseHistory(readJson(file));
+  return loadState(env, home, "history.json", parseHistory);
 }
 
 export function saveHistory(
@@ -115,7 +131,7 @@ export function saveHistory(
     url: stripControlChars(entry.url),
     title: stripControlChars(entry.title),
   }));
-  writeJson(join(resolveStateDir(env, home), "history.json"), safe);
+  saveState(env, home, "history.json", safe);
 }
 
 function parseBookmarks(raw: unknown): Bookmark[] {
@@ -135,8 +151,7 @@ export function loadBookmarks(
   env: NodeJS.ProcessEnv = process.env,
   home: string = homedir(),
 ): Bookmark[] {
-  const file = join(resolveStateDir(env, home), "bookmarks.json");
-  return parseBookmarks(readJson(file));
+  return loadState(env, home, "bookmarks.json", parseBookmarks);
 }
 
 export function saveBookmarks(
@@ -149,7 +164,7 @@ export function saveBookmarks(
     url: stripControlChars(bookmark.url),
     title: stripControlChars(bookmark.title),
   }));
-  writeJson(join(resolveStateDir(env, home), "bookmarks.json"), safe);
+  saveState(env, home, "bookmarks.json", safe);
 }
 
 /** Add the bookmark, or remove it when the URL is already bookmarked. */
@@ -160,25 +175,14 @@ export function toggleBookmark(bookmarks: readonly Bookmark[], entry: Bookmark):
   return [...bookmarks, entry];
 }
 
-export function loadSession(
-  env: NodeJS.ProcessEnv = process.env,
-  home: string = homedir(),
-): SessionState {
-  const file = join(resolveStateDir(env, home), "session.json");
-  const raw = readJson(file);
+function parseSession(raw: unknown): SessionState {
   if (!isRecord(raw) || !Array.isArray(raw.tabs) || typeof raw.active !== "number") {
     return { tabs: [], active: 0 };
   }
   const tabs: SessionTab[] = [];
   for (const item of raw.tabs) {
     if (typeof item === "string") {
-      tabs.push({
-        url: item,
-        title: "",
-        history: [item],
-        historyIndex: 0,
-        scroll: 0,
-      });
+      tabs.push({ url: item, title: "", history: [item], historyIndex: 0, scroll: 0 });
       continue;
     }
     if (!isRecord(item) || typeof item.url !== "string" || item.url.length === 0) {
@@ -190,8 +194,8 @@ export function loadSession(
     const safeHistory = history.length > 0 ? history : [item.url];
     const rawIndex = typeof item.historyIndex === "number" ? Math.floor(item.historyIndex) : 0;
     tabs.push({
-      url: item.url,
-      title: typeof item.title === "string" ? item.title : "",
+      url: stripControlChars(item.url),
+      title: typeof item.title === "string" ? stripControlChars(item.title) : "",
       history: safeHistory,
       historyIndex: Math.max(0, Math.min(rawIndex, safeHistory.length - 1)),
       scroll: typeof item.scroll === "number" && item.scroll > 0 ? Math.floor(item.scroll) : 0,
@@ -201,6 +205,13 @@ export function loadSession(
     tabs,
     active: Math.max(0, Math.min(raw.active, Math.max(0, tabs.length - 1))),
   };
+}
+
+export function loadSession(
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): SessionState {
+  return loadState(env, home, "session.json", parseSession);
 }
 
 export function saveSession(
@@ -217,5 +228,5 @@ export function saveSession(
       history: tab.history.map((entry) => stripControlChars(entry)),
     })),
   };
-  writeJson(join(resolveStateDir(env, home), "session.json"), safe);
+  saveState(env, home, "session.json", safe);
 }

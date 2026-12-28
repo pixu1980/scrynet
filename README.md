@@ -66,11 +66,12 @@ scrynet --help / --version
   session restore, history snapshots, bookmarks, in-page search, export.
 - Theme-safe monochrome styling (bold/dim/italic/underline/inverse attributes,
   no hard-coded truecolor).
-- Branded startup screen on interactive TTY launch (stderr, before alternate
-  screen): ScryNet wordmark by terminal width + tagline while configuration,
-  session restore and initial page fetch run for real; stays visible at least
-  500 ms, plain ASCII under NO_COLOR/TERM=dumb; never shown for `--export`,
-  `--help`, `--version` or non-TTY.
+- Branded TUI loading view on interactive TTY launch: alternate-screen
+  full-screen ScryNet wordmark by terminal width + tagline + real initializer
+  status while configuration, session restore and initial page fetch run;
+  stays visible at least 800 ms from first paint (or until init completes if
+  slower), plain ASCII under NO_COLOR/TERM=dumb, nothing written to stderr;
+  never shown for `--export`, `--help`, `--version` or non-TTY.
 
 ## TUI keys
 
@@ -82,7 +83,7 @@ scrynet --help / --version
 | `Ctrl-R` | reload current page (top URL bar shows `⠋ Loading <url>`) |
 | `j` `k` `d` `u` `g` `G` / `Space` | scroll line / page / top / bottom |
 | `/` | search in page (`Enter` confirm, `n`/`N` next/prev) |
-| `Tab` / `Shift-Tab` | focus next / previous link (highlighted, scrolls into view) |
+| `Tab` / `Shift-Tab` | focus next / previous link or linked image (highlighted placeholder, scrolls into view) |
 | `Enter` | follow focused link |
 | `1-9` | follow numbered link |
 | `m` | toggle bookmark |

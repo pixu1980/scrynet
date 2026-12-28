@@ -8,7 +8,7 @@ import { detectImageProtocol, wrapTmuxPassthrough } from "./render/images.js";
 import { articleToMarkdown } from "./render/markdown.js";
 import { loadSession, type SessionState } from "./state/state.js";
 import { App } from "./tui/app.js";
-import { runStartupScreen, type StartupOutput } from "./tui/startup.js";
+import { runStartupSplash, type StartupOutput } from "./tui/startup.js";
 import { runTerminal, terminalSize } from "./tui/terminal.js";
 import { VERSION } from "./version.js";
 
@@ -140,8 +140,8 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
   let app: App | null = null;
   let session: SessionState = { tabs: [], active: 0 };
 
-  await runStartupScreen({
-    output: deps.startupOutput ?? process.stderr,
+  await runStartupSplash({
+    output: deps.startupOutput ?? process.stdout,
     env,
     now: deps.now ?? Date.now,
     sleep:

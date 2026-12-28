@@ -40,7 +40,18 @@ function inline(node: Node, linkIndex: Map<string, number>): string {
       const alt = altMatch?.[1] ?? "";
       // Image-only anchors with headline-length alt text are thumbnails of a
       // link that follows as text: drop them instead of duplicating the title.
-      return alt.length > 60 ? "" : inner;
+      if (alt.length > 60) {
+        return "";
+      }
+      const href = element.getAttribute("href") ?? "";
+      const index = linkIndex.get(href);
+      if (index !== undefined) {
+        return `[${inner}][${index}]`;
+      }
+      if (/^https?:\/\//i.test(href)) {
+        return `[${inner}](${href})`;
+      }
+      return inner;
     }
     const text = visibleOnly.length > 0 ? visibleOnly : inner || (element.textContent ?? "").trim();
     if (text.length === 0) {

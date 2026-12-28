@@ -18,6 +18,7 @@ export interface StyleOptions {
   readonly search?: SearchHighlight;
   readonly selection?: SelectionRange;
   readonly focusedLink?: number | null;
+  readonly focusedImage?: boolean;
 }
 
 export interface LinkHit {
@@ -401,6 +402,9 @@ export function renderLineWithHits(text: string, options: StyleOptions): StyledL
   }
   if (base.length > 0 || reapplyBase) {
     out += "\x1b[0m";
+  }
+  if (options.focusedImage === true) {
+    out = `\x1b[1;7m${out}\x1b[0m`;
   }
   return { text: out, hits: hits.map((hit) => ({ ...hit })) };
 }

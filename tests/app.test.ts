@@ -1427,3 +1427,73 @@ describe("App tab strip plus button", () => {
     expect(app.mode).toBe("address");
   });
 });
+
+describe("App linked image Tab focus", () => {
+  it("focuses a linked image with Tab, highlights its placeholder, scrolls it into view and Enter follows", async () => {
+    let calls = 0;
+    const app = makeApp({
+      height: 12,
+      width: 80,
+      protocol: "kitty",
+      loadPageImpl: async (url) => {
+        calls += 1;
+        if (url.endsWith("/photo-page")) {
+          return { url, article: article({ title: "Photo Page" }), usedHeadless: false };
+        }
+        return {
+          url,
+          article: article({
+            title: "Gallery",
+            html: `<p>${"filler words ".repeat(80)}</p><p><a href="https://ex.com/photo-page"><img src="https://ex.com/photo.png" alt="Photo"></a></p>`,
+            text: "filler",
+            links: [{ index: 1, text: "Photo", url: "https://ex.com/photo-page" }],
+            images: [{ index: 1, alt: "Photo", url: "https://ex.com/photo.png" }],
+          }),
+          usedHeadless: false,
+        };
+      },
+      fetchImageImpl: async () => testPng(),
+    }).app;
+    await app.openUrl("https://ex.com/a");
+    expect(app.activeTab.scroll).toBe(0);
+    app.handleKeys("\t");
+    expect(app.activeTab.scroll).toBeGreaterThan(0);
+    const rows = app.render();
+    const focused = rows.find(
+      (row) => row.text.includes("[image: Photo]") && row.text.includes("\x1b[1;7m"),
+    );
+    expect(focused).toBeDefined();
+    expect(focused?.image).toBeNull();
+    const before = calls;
+    app.handleKeys("\r");
+    await app.settle();
+    expect(calls).toBe(before + 1);
+    expect(app.activeTab.url).toBe("https://ex.com/photo-page");
+  });
+
+  it("keeps mouse click opening the image modal for linked images", async () => {
+    const app = makeApp({
+      protocol: "kitty",
+      width: 80,
+      height: 20,
+      loadPageImpl: async (url) => ({
+        url,
+        article: article({
+          title: "Gallery",
+          html: '<p><a href="https://ex.com/photo-page"><img src="https://ex.com/photo.png" alt="Photo"></a></p>',
+          text: "Photo",
+          links: [{ index: 1, text: "Photo", url: "https://ex.com/photo-page" }],
+          images: [{ index: 1, alt: "Photo", url: "https://ex.com/photo.png" }],
+        }),
+        usedHeadless: false,
+      }),
+      fetchImageImpl: async () => testPng(),
+    }).app;
+    await app.openUrl("https://ex.com/a");
+    const imageRow = app.render().findIndex((row) => row.text.includes("[image: Photo]"));
+    expect(imageRow).toBeGreaterThanOrEqual(4);
+    app.handleKeys(`\x1b[<0;3;${imageRow + 1}M\x1b[<0;3;${imageRow + 1}m`);
+    expect(app.mode).toBe("image");
+    expect(app.activeTab.url).toBe("https://ex.com/a");
+  });
+});

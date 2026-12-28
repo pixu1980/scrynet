@@ -15,6 +15,7 @@ export interface DocLine {
   readonly style: DocStyle;
   readonly image: PageImage | null;
   readonly sideImage?: SideImage;
+  readonly linkIndex?: number;
 }
 
 export interface ImageBox {
@@ -49,8 +50,13 @@ function isNoiseLine(line: string): boolean {
 
 const INLINE_IMAGE = /!\[([^\]]*)\]\(([^)]+)\)/g;
 
-function pushImage(out: DocLine[], image: PageImage, rows: number): void {
-  out.push({ text: placeholderFor(image), style: "image", image });
+function pushImage(out: DocLine[], image: PageImage, rows: number, linkIndex?: number): void {
+  out.push({
+    text: placeholderFor(image),
+    style: "image",
+    image,
+    ...(linkIndex === undefined ? {} : { linkIndex }),
+  });
   for (let i = 1; i < rows; i += 1) {
     out.push({ text: "", style: "text", image: null });
   }
@@ -417,21 +423,22 @@ export function buildDocument(
     }
   };
 
-  const emitImage = (image: PageImage): void => {
+  const emitImage = (image: PageImage, linkIndex?: number): void => {
     sideState.current = null;
     const box = boxes?.get(image.url);
+    const linkField = linkIndex === undefined ? {} : { linkIndex };
     if (box !== undefined && box.rows <= 0) {
-      lines.push({ text: placeholderFor(image), style: "image", image });
+      lines.push({ text: placeholderFor(image), style: "image", image, ...linkField });
       return;
     }
     if (box !== undefined) {
       const sideImage: SideImage = { image, cols: box.cols, rows: box.rows };
-      lines.push({ text: "", style: "image", image, sideImage });
+      lines.push({ text: "", style: "image", image, sideImage, ...linkField });
       const remaining = Math.max(0, box.rows - 1);
       sideState.current = remaining > 0 ? { cols: box.cols, remaining } : null;
       return;
     }
-    pushImage(lines, image, rowsOpt);
+    pushImage(lines, image, rowsOpt, linkIndex);
   };
 
   const cleanFragment = (fragment: string): string => {
@@ -494,11 +501,12 @@ export function buildDocument(
     if (isNoiseLine(line)) {
       continue;
     }
-    const linkedImage = /^\[?!\[([^\]]*)\]\(([^)]+)\)\]?(?:\[\d+\])?$/.exec(line.trim());
+    const linkedImage = /^\[?!\[([^\]]*)\]\(([^)]+)\)\]?(?:\[(\d+)\])?$/.exec(line.trim());
     if (linkedImage !== null) {
       const alt = linkedImage[1] ?? "";
       const url = linkedImage[2] ?? "";
-      emitImage(byUrl.get(url) ?? { index: 0, alt, url });
+      const linkIndex = linkedImage[3] === undefined ? undefined : Number(linkedImage[3]);
+      emitImage(byUrl.get(url) ?? { index: 0, alt, url }, linkIndex);
       continue;
     }
     const imageMatch = /^!\[([^\]]*)\]\(([^)]+)\)$/.exec(line.trim());

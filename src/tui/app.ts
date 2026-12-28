@@ -1,6 +1,4 @@
-import { chmodSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
 import type { ScrynetConfig } from "../config/config.js";
 import type { PageImage, PageLink } from "../extract/readability.js";
 import { fetchImage } from "../fetch/image.js";
@@ -18,6 +16,7 @@ import {
   type ImageProtocol,
   imageEscape,
   measureImage,
+  placeholderFor,
   wrapTmuxPassthrough,
 } from "../render/images.js";
 import { articleToMarkdown } from "../render/markdown.js";
@@ -36,8 +35,18 @@ import {
   saveSession,
   toggleBookmark,
 } from "../state/state.js";
+import { defaultWriteExport } from "./export.js";
 import type { Key, MouseKey } from "./keys.js";
 import { parseKeys } from "./keys.js";
+import { TabBar } from "./tabbar.js";
+import {
+  ansiTruncate,
+  applyInverseRange,
+  lineIndent,
+  stripAnsiText,
+  trailingIncompleteEscape,
+  truncate,
+} from "./text.js";
 
 export type AppMode = "normal" | "address" | "search" | "bookmarks" | "help" | "image";
 
@@ -170,10 +179,6 @@ const NAV_URL_START = NAV_RELOAD_START + NAV_BUTTON_WIDTH;
 const WHEEL_STEP = 1;
 const TAB_ROW = 2;
 const CONTENT_ROW = 4;
-const TAB_PAD_LEFT = 2;
-const TAB_PAD_RIGHT = 3;
-const TAB_MAX_WIDTH = 28;
-const MARQUEE_STEP_MS = 320;
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 const HELP_LINES = [
@@ -215,225 +220,6 @@ function blankTab(): Tab {
   };
 }
 
-function lineIndent(indent: string, text: string): string {
-  return text.length > 0 ? `${indent}${text}` : "";
-}
-
-function truncate(text: string, width: number): string {
-  return text.length > width ? text.slice(0, width) : text;
-}
-
-function stripAnsiText(text: string): string {
-  let out = "";
-  let index = 0;
-  while (index < text.length) {
-    const char = text[index] ?? "";
-    if (char === "\x1b") {
-      const next = text[index + 1] ?? "";
-      if (next === "[") {
-        index += 2;
-        while (index < text.length) {
-          const code = text.charCodeAt(index);
-          index += 1;
-          if (code >= 0x40 && code <= 0x7e) {
-            break;
-          }
-        }
-        continue;
-      }
-      if (next === "]") {
-        index += 2;
-        while (index < text.length) {
-          const code = text.charCodeAt(index);
-          if (code === 0x07) {
-            index += 1;
-            break;
-          }
-          if (code === 0x1b && (text[index + 1] ?? "") === "\\") {
-            index += 2;
-            break;
-          }
-          index += 1;
-        }
-        continue;
-      }
-      index += 2;
-      continue;
-    }
-    out += char;
-    index += 1;
-  }
-  return out;
-}
-
-/** Wrap a visible column range of an ANSI string in inverse video. */
-function applyInverseRange(text: string, startCol: number, endColExclusive: number): string {
-  if (endColExclusive <= startCol) {
-    return text;
-  }
-  let out = "";
-  let visible = 0;
-  let open = false;
-  let index = 0;
-  while (index < text.length) {
-    const char = text[index] ?? "";
-    if (char === "\x1b") {
-      const next = text[index + 1] ?? "";
-      if (next === "[") {
-        let end = index + 2;
-        while (end < text.length) {
-          const code = text.charCodeAt(end);
-          end += 1;
-          if (code >= 0x40 && code <= 0x7e) {
-            break;
-          }
-        }
-        out += text.slice(index, end);
-        index = end;
-        continue;
-      }
-      if (next === "]") {
-        let end = index + 2;
-        while (end < text.length) {
-          const code = text.charCodeAt(end);
-          if (code === 0x07) {
-            end += 1;
-            break;
-          }
-          if (code === 0x1b && (text[end + 1] ?? "") === "\\") {
-            end += 2;
-            break;
-          }
-          end += 1;
-        }
-        out += text.slice(index, end);
-        index = end;
-        continue;
-      }
-      out += text.slice(index, index + 2);
-      index += 2;
-      continue;
-    }
-    if (!open && visible === startCol) {
-      out += "\x1b[7m";
-      open = true;
-    }
-    if (open && visible === endColExclusive) {
-      out += "\x1b[27m";
-      open = false;
-    }
-    out += char;
-    visible += 1;
-    index += 1;
-  }
-  if (open) {
-    out += "\x1b[27m";
-  }
-  return out;
-}
-
-function trailingIncompleteEscape(text: string): string {
-  const idx = text.lastIndexOf("\x1b");
-  if (idx < 0) {
-    return "";
-  }
-  const tail = text.slice(idx);
-  if (tail.length <= 1) {
-    return "";
-  }
-  if (tail.startsWith("\x1b[200~")) {
-    return tail.includes("\x1b[201~") ? "" : tail;
-  }
-  if (tail.startsWith("\x1b[")) {
-    for (let i = 2; i < tail.length; i += 1) {
-      const code = tail.charCodeAt(i);
-      if (code >= 0x40 && code <= 0x7e) {
-        return "";
-      }
-    }
-    return tail;
-  }
-  if (tail.startsWith("\x1b]")) {
-    const bel = tail.includes("\x07");
-    const st = tail.includes("\x1b\\");
-    return bel || st ? "" : tail;
-  }
-  if (tail.startsWith("\x1bO")) {
-    return tail.length >= 3 ? "" : tail;
-  }
-  return "";
-}
-
-function ansiTruncate(text: string, width: number): string {
-  let out = "";
-  let visible = 0;
-  let index = 0;
-  while (index < text.length) {
-    const char = text[index] ?? "";
-    if (char === "\x1b") {
-      const next = text[index + 1] ?? "";
-      if (next === "[") {
-        let end = index + 2;
-        while (end < text.length) {
-          const code = text.charCodeAt(end);
-          end += 1;
-          if (code >= 0x40 && code <= 0x7e) {
-            break;
-          }
-        }
-        out += text.slice(index, end);
-        index = end;
-        continue;
-      }
-      if (next === "]") {
-        let end = index + 2;
-        while (end < text.length) {
-          const code = text.charCodeAt(end);
-          if (code === 0x07) {
-            end += 1;
-            break;
-          }
-          if (code === 0x1b && (text[end + 1] ?? "") === "\\") {
-            end += 2;
-            break;
-          }
-          end += 1;
-        }
-        out += text.slice(index, end);
-        index = end;
-        continue;
-      }
-      out += text.slice(index, index + 2);
-      index += 2;
-      continue;
-    }
-    if (visible >= width) {
-      break;
-    }
-    out += char;
-    visible += 1;
-    index += 1;
-  }
-  return out;
-}
-
-function defaultWriteExport(markdown: string, title: string): string {
-  const slug =
-    title
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "") || "page";
-  const file = join(process.cwd(), `${slug}.md`);
-  writeFileSync(file, markdown, { mode: 0o600 });
-  try {
-    chmodSync(file, 0o600);
-  } catch {
-    // Best effort.
-  }
-  return file;
-}
-
-/** Terminal browser state machine: tabs, history, search, bookmarks, rendering. */
 export class App {
   private readonly config: ScrynetConfig;
   private readonly env: NodeJS.ProcessEnv;
@@ -467,20 +253,10 @@ export class App {
   private readonly imageBytes = new Map<string, Uint8Array>();
   private readonly linkHits = new Map<number, readonly LinkHit[]>();
   private readonly imageHits = new Map<number, ImageHit>();
-  private tabCells: Array<{
-    readonly start: number;
-    readonly end: number;
-    readonly index: number;
-  }> = [];
-  private marqueeLabel = "";
-  private marqueeInner = 0;
-  private marqueeOffset = 0;
-  private marqueeAccumulator = 0;
-  private marqueeKey = "";
+  private readonly tabBar = new TabBar();
   private hoveredTabIndex: number | null = null;
   private hoveredClose = false;
   private hoveredPlus = false;
-  private plusCell: { readonly start: number; readonly end: number } | null = null;
   private readonly imageBoxes = new Map<string, ImageBox>();
   private modal: ModalState | null = null;
   private addressSelectAll = false;
@@ -892,7 +668,9 @@ export class App {
     }
     tab.focusedLink = link.index;
     const marker = `[${link.index}]`;
-    const lineIndex = tab.doc.findIndex((line) => line.text.includes(marker));
+    const lineIndex = tab.doc.findIndex(
+      (line) => line.text.includes(marker) || line.linkIndex === link.index,
+    );
     if (lineIndex >= 0) {
       this.ensureLineVisible(lineIndex);
     }
@@ -911,8 +689,7 @@ export class App {
 
   private newTab(): void {
     this.selection = null;
-    this.marqueeOffset = 0;
-    this.marqueeAccumulator = 0;
+    this.tabBar.reset();
     this.tabList.push(blankTab());
     this.activeTabIndex = this.tabList.length - 1;
     this.modeValue = "address";
@@ -929,8 +706,7 @@ export class App {
     this.activeTabIndex = Math.max(0, Math.min(index, count - 1));
     this.modeValue = "normal";
     this.message = "";
-    this.marqueeOffset = 0;
-    this.marqueeAccumulator = 0;
+    this.tabBar.reset();
     const tab = this.tab;
     this.persistSession();
     this.lazyLoadTab(tab);
@@ -969,8 +745,7 @@ export class App {
       return;
     }
     this.selection = null;
-    this.marqueeOffset = 0;
-    this.marqueeAccumulator = 0;
+    this.tabBar.reset();
     this.activateTab((this.activeTabIndex + delta + count) % count);
   }
 
@@ -1431,16 +1206,16 @@ export class App {
     let onClose = false;
     let onPlus = false;
     if (row === TAB_ROW && (this.modeValue === "normal" || this.modeValue === "address")) {
-      const cell = this.tabCells.find(
+      const cell = this.tabBar.cells.find(
         (candidate) => column >= candidate.start && column < candidate.end,
       );
       if (cell !== undefined) {
         hovered = cell.index;
         onClose = column >= cell.end - 3;
       } else if (
-        this.plusCell !== null &&
-        column >= this.plusCell.start &&
-        column < this.plusCell.end
+        this.tabBar.plusCell !== null &&
+        column >= this.tabBar.plusCell.start &&
+        column < this.tabBar.plusCell.end
       ) {
         onPlus = true;
       }
@@ -1505,7 +1280,7 @@ export class App {
       return;
     }
     if (row === TAB_ROW) {
-      const cell = this.tabCells.find(
+      const cell = this.tabBar.cells.find(
         (candidate) => column >= candidate.start && column < candidate.end,
       );
       if (cell !== undefined) {
@@ -1516,7 +1291,11 @@ export class App {
         }
         return;
       }
-      if (this.plusCell !== null && column >= this.plusCell.start && column < this.plusCell.end) {
+      if (
+        this.tabBar.plusCell !== null &&
+        column >= this.tabBar.plusCell.start &&
+        column < this.tabBar.plusCell.end
+      ) {
         this.newTab();
       }
       return;
@@ -1780,129 +1559,13 @@ export class App {
     }
   }
 
-  private marqueeWindow(): string {
-    const cycle = `${this.marqueeLabel}${" ".repeat(3)}`;
-    if (cycle.length === 0 || this.marqueeInner <= 0) {
-      return "";
-    }
-    const start = this.marqueeOffset % cycle.length;
-    return `${cycle}${cycle}`.slice(start, start + this.marqueeInner);
-  }
-
-  private syncMarquee(): { label: string; overflow: boolean } {
-    const active = this.tabList[this.activeTabIndex];
-    if (active === undefined) {
-      return { label: "", overflow: false };
-    }
-    const raw = `${this.activeTabIndex + 1}: ${active.title.length > 0 ? active.title : active.url.length > 0 ? active.url : "New tab"}`;
-    const key = `${this.activeTabIndex}:${raw}:${this.marqueeInner}`;
-    if (this.marqueeLabel !== raw || this.marqueeKey !== key) {
-      this.marqueeLabel = raw;
-      this.marqueeKey = key;
-      this.marqueeOffset = 0;
-      this.marqueeAccumulator = 0;
-    }
-    const overflow = this.marqueeInner > 0 && raw.length > this.marqueeInner;
-    if (!overflow) {
-      this.marqueeOffset = 0;
-      this.marqueeAccumulator = 0;
-    }
-    return { label: raw, overflow };
-  }
-
   advanceMarquee(): boolean {
-    const { label, overflow } = this.syncMarquee();
-    if (!overflow) {
-      return false;
-    }
-    this.marqueeOffset = (this.marqueeOffset + 1) % (label.length + 3);
-    return true;
+    return this.tabBar.advanceMarquee(this.tabList, this.activeTabIndex);
   }
 
   /** Advance the marquee by elapsed time; returns true when the offset moved. */
   tickMarquee(elapsedMs: number): boolean {
-    const { label, overflow } = this.syncMarquee();
-    if (!overflow) {
-      return false;
-    }
-    this.marqueeAccumulator += elapsedMs;
-    let moved = false;
-    while (this.marqueeAccumulator >= MARQUEE_STEP_MS) {
-      this.marqueeAccumulator -= MARQUEE_STEP_MS;
-      this.marqueeOffset = (this.marqueeOffset + 1) % (label.length + 3);
-      moved = true;
-    }
-    return moved;
-  }
-
-  private renderTabBar(): string {
-    const count = this.tabList.length;
-    this.tabCells = [];
-    this.plusCell = null;
-    if (count === 0) {
-      return "";
-    }
-    const PLUS_WIDTH = 5;
-    const separator = 1;
-    const tabsArea = Math.max(6, this.width - PLUS_WIDTH - 1);
-    let cellWidth = Math.min(
-      TAB_MAX_WIDTH,
-      Math.max(12, Math.floor((tabsArea - (count - 1) * separator) / count) - 1),
-    );
-    const inner = Math.max(4, cellWidth - TAB_PAD_LEFT - TAB_PAD_RIGHT);
-    cellWidth = inner + TAB_PAD_LEFT + TAB_PAD_RIGHT;
-    const total = count * cellWidth + (count - 1) * separator;
-    let first = 0;
-    let visibleCount = count;
-    if (total > tabsArea) {
-      visibleCount = Math.max(1, Math.floor((tabsArea + separator) / (cellWidth + separator)));
-      first = Math.max(
-        0,
-        Math.min(this.activeTabIndex - Math.floor(visibleCount / 2), count - visibleCount),
-      );
-    }
-    const parts: string[] = [];
-    let col = 0;
-    for (let i = first; i < Math.min(count, first + visibleCount); i += 1) {
-      const tab = this.tabList[i];
-      if (tab === undefined) {
-        continue;
-      }
-      if (col > 0) {
-        parts.push("\x1b[2m│\x1b[22m");
-        col += 1;
-      }
-      const tabTitle = stripControlChars(tab.title);
-      const tabUrl = stripControlChars(tab.url);
-      const raw = `${i + 1}: ${tabTitle.length > 0 ? tabTitle : tabUrl.length > 0 ? tabUrl : "New tab"}`;
-      const active = i === this.activeTabIndex;
-      if (active) {
-        this.marqueeLabel = raw;
-        this.marqueeInner = inner;
-      }
-      const content = active
-        ? raw.length <= inner
-          ? raw.padEnd(inner)
-          : this.marqueeWindow()
-        : truncate(raw, inner).padEnd(inner);
-      const hovered = i === this.hoveredTabIndex;
-      const glyphStyle = this.hoveredClose ? "\x1b[1;4m×\x1b[24;22m" : "\x1b[1m×\x1b[22m";
-      const restoreOuter = active ? "" : "\x1b[2m";
-      const closeGlyph = hovered ? ` ${glyphStyle}${restoreOuter} ` : " ".repeat(TAB_PAD_RIGHT);
-      const padded = `${" ".repeat(TAB_PAD_LEFT)}${content}${closeGlyph}`;
-      this.tabCells.push({ start: col, end: col + cellWidth, index: i });
-      parts.push(active ? `\x1b[7m${padded}\x1b[27m` : `\x1b[2m${padded}\x1b[22m`);
-      col += cellWidth;
-    }
-    if (col + separator + PLUS_WIDTH <= this.width) {
-      parts.push("\x1b[2m│\x1b[22m");
-      col += separator;
-      this.plusCell = { start: col, end: col + PLUS_WIDTH };
-      const plusBody = "  +  ";
-      parts.push(this.hoveredPlus ? `\x1b[7m${plusBody}\x1b[27m` : `\x1b[2m${plusBody}\x1b[22m`);
-      col += PLUS_WIDTH;
-    }
-    return ansiTruncate(parts.join(""), this.width);
+    return this.tabBar.tickMarquee(this.tabList, this.activeTabIndex, elapsedMs);
   }
 
   private applyScrollbar(rows: ScreenRow[]): void {
@@ -2109,15 +1772,20 @@ export class App {
         });
         continue;
       }
+      const focusedImage =
+        line.image !== null && line.linkIndex !== undefined && tab.focusedLink === line.linkIndex;
+      const textForLine =
+        focusedImage && line.image !== null ? placeholderFor(line.image) : line.text;
       const search =
         tab.search.length > 0 ? { query: tab.search, active: docIndex === activeLine } : undefined;
       const selectionRange = this.selectionRangeFor(docIndex);
-      const styled = renderLineWithHits(line.text, {
+      const styled = renderLineWithHits(textForLine, {
         style: line.style,
         links: tab.links,
         ...(search === undefined ? {} : { search }),
         ...(selectionRange === undefined ? {} : { selection: selectionRange }),
         ...(tab.focusedLink === null ? {} : { focusedLink: tab.focusedLink }),
+        ...(focusedImage ? { focusedImage: true } : {}),
       });
       if (styled.hits.length > 0) {
         this.linkHits.set(
@@ -2134,7 +1802,7 @@ export class App {
       const fitsAboveStatus =
         line.image !== null && screenRow + spanRows <= Math.max(4, this.height) - 2;
       const image =
-        line.image === null || !fitsAboveStatus
+        line.image === null || !fitsAboveStatus || focusedImage
           ? null
           : (this.imageEscapes.get(line.image.url) ?? null);
       rows.push({
@@ -2196,7 +1864,14 @@ export class App {
     const rows: ScreenRow[] = [
       { text: this.addressRow(tab), image: null },
       { text: "", image: null },
-      { text: this.renderTabBar(), image: null },
+      {
+        text: this.tabBar.render(this.tabList, this.activeTabIndex, this.width, {
+          index: this.hoveredTabIndex,
+          close: this.hoveredClose,
+          plus: this.hoveredPlus,
+        }),
+        image: null,
+      },
       { text: `\x1b[2m${"─".repeat(this.width)}\x1b[22m`, image: null },
     ];
     rows.push(...this.viewportContent(tab, CONTENT_ROW));
