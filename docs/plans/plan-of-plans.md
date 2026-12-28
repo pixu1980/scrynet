@@ -1,15 +1,15 @@
 # Plan of plans
 
-Status: `planned`
+Status: `done`
 
 ## 1 - Snapshot
 
 | Plan | File | Status | Open work |
 | --- | --- | --- | --- |
 
-| ScryNet release prep: rebrand, brandkit, Pages, release workflows, folder rename | `_scrynet-release-prep.md` | `planned` | WS1-WS5 planned; open decisions 1-10 need answers |
+| ScryNet release prep: rebrand, brandkit, Pages, release workflows, folder rename | `_scrynet-release-prep.md` | `done` | Release prep done; tag v0.1.0 pending |
 
 ## 2 - Workstreams
 
 ### WS-D - Single-document tracks
-- [ ] [`_scrynet-release-prep.md`](_scrynet-release-prep.md) - WS1-WS5 planned; open decisions 1-10 need answers.
+- [x] [`_scrynet-release-prep.md`](_scrynet-release-prep.md) - Release prep done; tag v0.1.0 pending.

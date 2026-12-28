@@ -7,7 +7,7 @@
 
 ## Context
 
-tweb is a single-user terminal browser that must read pages cleanly, strip ads/tracking, and avoid executing site scripts. Everything runs in the terminal; the project starts empty; config lives in XDG dirs and state is local.
+ScryNet is a single-user terminal browser that must read pages cleanly, strip ads/tracking, and avoid executing site scripts. Everything runs in the terminal; the project starts empty; config lives in XDG dirs and state is local.
 
 ## Decision
 
