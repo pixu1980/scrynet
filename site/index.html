@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ScryNet — Browse beyond the pixels</title>
+  <meta name="description" content="ScryNet is a terminal-first web browser: clean markdown, no ads, no trackers, no telemetry.">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header>
+    <pre aria-label="ScryNet wide logo">
+ ####   ####  ####   ## ##  ##  #  #####  #####
+##     ##     ## ##  ## ##  ### #  ##       #
+##     ##     ## ##  ## ##  ### #  ##       #
+ ###   ##     ####    ###   ## ##  ####     #
+   ##  ##     ## ##    #    ## ##  ##       #
+   ##  ##     ## ##    #    # ###  ##       #
+####    ####  ## ##    #    #  ##  #####    #
+    </pre>
+    <h1>ScryNet</h1>
+    <p><strong>Browse beyond the pixels.</strong> Judgment day for bloated browsers.</p>
+  </header>
+
+  <main>
+    <section id="about" aria-labelledby="about-title">
+      <h2 id="about-title">What is ScryNet?</h2>
+      <p>ScryNet is a terminal-first web browser. It fetches pages over plain HTTP(S), strips ads, trackers and anti-adblock scripts, extracts the readable content and renders it as clean markdown in an interactive TUI.</p>
+      <pre aria-label="ScryNet sigil">
++-------+
+| \   / |
+|  >o<  |
+| /   \ |
++-------+
+      </pre>
+    </section>
+
+    <section id="features" aria-labelledby="features-title">
+      <h2 id="features-title">Features</h2>
+      <ul>
+        <li>Plain HTTP(S) fetch with transparent <code>scrynet/&lt;version&gt;</code> user agent, per-host rate limit, timeout and cache; no page JavaScript on the HTTP path.</li>
+        <li>Boilerplate pruning and Readability extraction; feeds and portal listings keep the full pruned main container.</li>
+        <li>Optional headless fallback in system Chrome and optional reader mirror for blocked sites.</li>
+        <li>Clean markdown rendering with ANSI styles, OSC 8 links, inline images (kitty, iTerm2, sixel) and zoom modal.</li>
+        <li>Browser-style tabs with marquee titles, hover close, session restore, history snapshots, bookmarks, search and export.</li>
+        <li>Theme-safe monochrome styling; no hard-coded truecolor.</li>
+      </ul>
+    </section>
+
+    <section id="install" aria-labelledby="install-title">
+      <h2 id="install-title">Install</h2>
+      <h3>Homebrew</h3>
+      <pre><code>brew tap pixu1980/scrynet https://github.com/pixu1980/scrynet.git
+brew install scrynet</code></pre>
+      <h3>GitHub Releases</h3>
+      <p>Download <code>scrynet-&lt;version&gt;.tar.gz</code> from the <a href="https://github.com/pixu1980/scrynet/releases">GitHub Releases</a> page, extract it and run <code>node dist/src/index.js --help</code>.</p>
+      <h3>From source</h3>
+      <pre><code>git clone https://github.com/pixu1980/scrynet.git
+cd scrynet
+pnpm install
+pnpm build
+pnpm link --global</code></pre>
+      <p>Requires Node.js &gt;= 22 and pnpm 12.</p>
+    </section>
+
+    <section id="keys" aria-labelledby="keys-title">
+      <h2 id="keys-title">Keys quick reference</h2>
+      <table>
+        <thead>
+          <tr><th scope="col">Key</th><th scope="col">Action</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>o</code> / <code>Ctrl-L</code> / click URL bar</td><td>Edit the current URL</td></tr>
+          <tr><td><code>b</code> / <code>f</code></td><td>Back / forward (cached rendered snapshot)</td></tr>
+          <tr><td><code>j</code> <code>k</code> <code>d</code> <code>u</code> <code>g</code> <code>G</code> / <code>Space</code></td><td>Scroll line / page / top / bottom</td></tr>
+          <tr><td><code>/</code></td><td>Search in page (<code>n</code>/<code>N</code> next/prev)</td></tr>
+          <tr><td><code>Tab</code> / <code>Shift-Tab</code>, <code>Enter</code></td><td>Focus next/previous link, follow focused link</td></tr>
+          <tr><td><code>m</code> / <code>v</code></td><td>Toggle bookmark / bookmarks list</td></tr>
+          <tr><td><code>t</code> <code>w</code> <code>]</code> <code>[</code> / <code>Ctrl-T</code> <code>Ctrl-W</code></td><td>New / close / next / previous tab</td></tr>
+          <tr><td><code>E</code></td><td>Export current page markdown</td></tr>
+          <tr><td><code>Ctrl-C</code> / <code>Cmd-C</code>, <code>Ctrl-V</code> / <code>Cmd-V</code></td><td>Copy selection / paste into URL or search</td></tr>
+          <tr><td><code>?</code> / <code>q</code></td><td>Help / quit</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="privacy" aria-labelledby="privacy-title">
+      <h2 id="privacy-title">Privacy and security</h2>
+      <p>ScryNet collects no telemetry. Local config and state live in <code>~/.config/scrynet</code> and <code>~/.local/state/scrynet</code> with 0700/0600 permissions. Read <a href="https://github.com/pixu1980/scrynet/blob/main/PRIVACY.md">PRIVACY.md</a> and <a href="https://github.com/pixu1980/scrynet/blob/main/SECURITY.md">SECURITY.md</a> for data retention, clearing steps, headless Chrome behavior, reader mirror behavior and reporting vulnerabilities.</p>
+    </section>
+
+    <section id="brand" aria-labelledby="brand-title">
+      <h2 id="brand-title">Brand assets</h2>
+      <p>Original ScryNet terminal brandkit: <a href="assets/wide.txt">wide logo</a>, <a href="assets/compact.txt">compact logo</a>, <a href="assets/micro.txt">micro mark</a>, <a href="assets/sigil.txt">sigil</a>, <a href="assets/tagline.txt">tagline</a> and <a href="assets/tokens.json">design tokens</a>.</p>
+    </section>
+  </main>
+
+  <footer>
+    <nav aria-label="Project links">
+      <p><a href="https://github.com/pixu1980/scrynet">Repository</a> · <a href="https://github.com/pixu1980/scrynet/releases">Releases</a> · <a href="https://github.com/pixu1980/scrynet/blob/main/LICENSE">MIT License</a> · <a href="https://github.com/pixu1980/scrynet/blob/main/CONTRIBUTING.md">Contributing</a> · <a href="https://github.com/pixu1980/scrynet/blob/main/CODE_OF_CONDUCT.md">Code of Conduct</a></p>
+    </nav>
+  </footer>
+</body>
+</html>

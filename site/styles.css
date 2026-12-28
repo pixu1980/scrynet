@@ -1,0 +1,133 @@
+:root {
+  color-scheme: dark;
+  --void: #080d0b;
+  --panel: #101b16;
+  --raised: #192923;
+  --line: #526e60;
+  --text: #d8e9df;
+  --muted: #93b4a3;
+  --green: #66f5a3;
+  --cyan: #79ddf0;
+  --amber: #ffd079;
+  --red: #ff8d86;
+  --selection: #244d39;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--void);
+  color: var(--text);
+  line-height: 1.6;
+  font-size: 16px;
+}
+
+header, main, footer {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 1.25rem;
+}
+
+header {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  border-bottom: 1px solid var(--line);
+}
+
+header h1 {
+  margin: 0;
+  font-size: clamp(1.8rem, 5vw, 3rem);
+  color: var(--green);
+  letter-spacing: -0.04em;
+}
+
+header p { margin: 0; color: var(--muted); }
+header strong { color: var(--text); }
+
+pre {
+  margin: 0;
+  padding: 0.75rem;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  color: var(--green);
+  font-size: clamp(0.5rem, 1.8vw, 1rem);
+  line-height: 1.22;
+  white-space: pre;
+  overflow-x: auto;
+  font-variant-ligatures: none;
+}
+
+code {
+  color: var(--cyan);
+  background: var(--panel);
+  padding: 0.1rem 0.3rem;
+  border: 1px solid var(--line);
+}
+
+pre code {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+main {
+  display: flex;
+  flex-direction: column;
+  gap: 2rem;
+}
+
+section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+h2 {
+  margin: 0;
+  color: var(--green);
+  font-size: 1.2rem;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 0.35rem;
+}
+
+h3 { margin: 0.5rem 0 0; font-size: 1rem; color: var(--text); }
+
+p { margin: 0; }
+ul { margin: 0; padding-left: 1.25rem; }
+li { margin-block: 0.25rem; }
+
+a { color: var(--cyan); }
+a:hover { color: var(--green); }
+a:focus-visible, button:focus-visible { outline: 2px solid var(--green); outline-offset: 3px; }
+
+table {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+th, td {
+  text-align: left;
+  padding: 0.5rem;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+
+th { color: var(--green); font-weight: 700; }
+
+footer {
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  margin-top: 2rem;
+}
+
+footer nav p { margin: 0; }
+
+@media (max-width: 640px) {
+  body { font-size: 15px; }
+  th, td { padding: 0.4rem 0.3rem; }
+}
