@@ -2,10 +2,14 @@ import { deflateSync } from "node:zlib";
 import { encode as encodeJpeg } from "jpeg-js";
 import { describe, expect, it } from "vitest";
 import {
+  cropImageRect,
   decodePng,
+  encodeKitty,
   encodeSixel,
   fitImageToCells,
   imageEscape,
+  kittyImageData,
+  kittyPlacement,
   measureImage,
   placeholderFor,
   wrapTmuxPassthrough,
@@ -233,5 +237,64 @@ describe("image aspect fitting", () => {
 
   it("throws for unsupported formats", () => {
     expect(() => measureImage(new Uint8Array([1, 2, 3]))).toThrow(/Unsupported image/);
+  });
+});
+
+describe("Kitty image protocol helpers", () => {
+  it("chunks large payloads with continuation frames and carries an image id", () => {
+    const base64 = "A".repeat(9000);
+    const encoded = encodeKitty(base64, { columns: 20, rows: 4, imageId: 42, moveCursor: false });
+    expect(encoded.startsWith("\x1b_Ga=T,f=100,q=2,C=1,c=20,r=4,i=42,m=1;")).toBe(true);
+    const chunks = encoded
+      .split("\x1b\\")
+      .filter((chunk) => chunk.length > 0)
+      .map((chunk) => chunk.slice(chunk.indexOf(";") + 1));
+    expect(chunks).toHaveLength(3);
+    expect(encoded).toContain("\x1b_Gm=1;");
+    expect(encoded).toContain("\x1b_Gm=0;");
+    expect(chunks.join("")).toBe(base64);
+  });
+
+  it("builds placement-only commands with optional source crop controls", () => {
+    expect(kittyPlacement({ imageId: 42, columns: 20, rows: 4 })).toBe(
+      "\x1b_Ga=p,q=2,C=1,i=42,c=20,r=4\x1b\\",
+    );
+    const cropped = kittyPlacement({
+      imageId: 42,
+      columns: 20,
+      rows: 6,
+      crop: { sourceY: 10, sourceHeight: 30 },
+    });
+    expect(cropped).toContain("a=p");
+    expect(cropped).toContain("i=42");
+    expect(cropped).toContain("c=20");
+    expect(cropped).toContain("r=6");
+    expect(cropped).toContain("y=10");
+    expect(cropped).toContain("h=30");
+    expect(cropped).not.toContain(";");
+  });
+
+  it("computes source crop rectangles for partially visible rows", () => {
+    expect(cropImageRect(40, 40, 8, 0, 8)).toBeNull();
+    expect(cropImageRect(40, 40, 8, 2, 6)).toEqual({
+      sourceY: 10,
+      sourceHeight: 30,
+      rows: 6,
+    });
+    expect(cropImageRect(40, 40, 8, 6, 2)).toEqual({
+      sourceY: 30,
+      sourceHeight: 10,
+      rows: 2,
+    });
+  });
+
+  it("converts image bytes to PNG base64 for Kitty", () => {
+    expect(kittyImageData(tinyPng())).toBe(PNG_1X1_B64);
+    const jpeg = kittyImageData(tinyJpeg());
+    expect(jpeg).not.toBeNull();
+    expect(Array.from(Buffer.from(jpeg ?? "", "base64").subarray(0, 4))).toEqual([
+      0x89, 0x50, 0x4e, 0x47,
+    ]);
+    expect(kittyImageData(new Uint8Array([1, 2, 3]))).toBeNull();
   });
 });

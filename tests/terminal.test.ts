@@ -67,6 +67,26 @@ describe("frameString", () => {
   });
 });
 
+describe("frameString image overlay", () => {
+  it("draws side text together with an overlaid image row", () => {
+    const frame = frameString(
+      [
+        { text: "hello", image: null },
+        {
+          text: "  side text",
+          image: "\x1b_Ga=p,q=2,C=1,i=1,c=4,r=2\x1b\\",
+          col: 3,
+          overlay: true,
+        },
+      ],
+      20,
+    );
+    expect(frame).toContain("side text");
+    expect(frame).toContain("\x1b_Ga=p,q=2,C=1,i=1,c=4,r=2\x1b\\");
+    expect(frame.indexOf("side text")).toBeLessThan(frame.indexOf("\x1b_Ga=p"));
+  });
+});
+
 describe("terminalSize", () => {
   it("falls back to 80x24 when the TTY reports zero or nothing", () => {
     expect(terminalSize(undefined, undefined)).toEqual({ cols: 80, rows: 24 });

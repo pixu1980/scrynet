@@ -12,9 +12,14 @@ import {
   type ImageBox,
 } from "../render/document.js";
 import {
+  allocateImageId,
+  cropImageRect,
+  encodeKitty,
   fitImageToCells,
   type ImageProtocol,
   imageEscape,
+  kittyImageData,
+  kittyPlacement,
   measureImage,
   placeholderFor,
   wrapTmuxPassthrough,
@@ -55,6 +60,7 @@ export interface ScreenRow {
   readonly image: string | null;
   readonly col?: number;
   readonly bar?: string;
+  readonly overlay?: boolean;
 }
 
 interface ModalState {
@@ -69,6 +75,14 @@ interface ImageHit {
   readonly image: PageImage;
   readonly colStart: number;
   readonly colEnd: number;
+}
+
+interface SideImageRegion {
+  readonly anchor: number;
+  readonly image: PageImage;
+  readonly cols: number;
+  readonly rows: number;
+  readonly focused: boolean;
 }
 
 interface ModalRect {
@@ -250,7 +264,15 @@ export class App {
   private bookmarks: Bookmark[];
   private historyEntries: HistoryEntry[];
   private readonly imageEscapes = new Map<string, string | null>();
+  private readonly imageTried = new Set<string>();
   private readonly imageBytes = new Map<string, Uint8Array>();
+  private readonly imageSizes = new Map<
+    string,
+    { readonly width: number; readonly height: number }
+  >();
+  private readonly kittyIds = new Map<string, number>();
+  private readonly kittyUploaded = new Set<number>();
+  private readonly kittyPayloads = new Map<string, string | null>();
   private readonly linkHits = new Map<number, readonly LinkHit[]>();
   private readonly imageHits = new Map<number, ImageHit>();
   private readonly tabBar = new TabBar();
@@ -317,6 +339,21 @@ export class App {
   resize(width: number, height: number): void {
     this.width = Math.max(20, width);
     this.height = Math.max(4, height);
+    this.kittyUploaded.clear();
+    for (const [url, size] of this.imageSizes) {
+      const fit = fitImageToCells(size.width, size.height, this.sideImageMaxCols(), IMAGE_ROWS);
+      this.imageBoxes.set(url, fit);
+      if (this.protocolValue !== "kitty") {
+        const bytes = this.imageBytes.get(url);
+        const sequence =
+          bytes === undefined ? null : imageEscape(this.protocolValue, bytes, fit.cols, fit.rows);
+        const tmux = (this.env.TMUX ?? "").length > 0;
+        this.imageEscapes.set(
+          url,
+          tmux && sequence !== null ? wrapTmuxPassthrough(sequence) : sequence,
+        );
+      }
+    }
     for (const tab of this.tabList) {
       if (tab.markdown.length > 0) {
         tab.doc = buildDocument(tab.markdown, this.contentWidth(), tab.images, {
@@ -1408,8 +1445,12 @@ export class App {
     } catch {
       fit = null;
     }
+    const imageId = this.protocolValue === "kitty" ? this.kittyImageId(this.modal.url) : undefined;
     const sequence =
-      fit === null ? null : imageEscape(this.protocolValue, bytes, fit.cols, fit.rows);
+      fit === null ? null : imageEscape(this.protocolValue, bytes, fit.cols, fit.rows, imageId);
+    if (sequence !== null && imageId !== undefined) {
+      this.kittyUploaded.add(imageId);
+    }
     const tmux = (this.env.TMUX ?? "").length > 0;
     const modalEscape = tmux && sequence !== null ? wrapTmuxPassthrough(sequence) : sequence;
     this.modal = {
@@ -1487,6 +1528,125 @@ export class App {
     }
   }
 
+  private kittyImageId(url: string): number {
+    let id = this.kittyIds.get(url);
+    if (id === undefined) {
+      id = allocateImageId();
+      this.kittyIds.set(url, id);
+    }
+    return id;
+  }
+
+  private kittyPayload(url: string): string | null {
+    if (this.kittyPayloads.has(url)) {
+      return this.kittyPayloads.get(url) ?? null;
+    }
+    const bytes = this.imageBytes.get(url);
+    const payload = bytes === undefined ? null : kittyImageData(bytes);
+    this.kittyPayloads.set(url, payload);
+    return payload;
+  }
+
+  private kittyInlineEscape(
+    url: string,
+    columns: number,
+    rows: number,
+    crop: { readonly sourceY: number; readonly sourceHeight: number } | null,
+  ): string | null {
+    const payload = this.kittyPayload(url);
+    if (payload === null) {
+      return null;
+    }
+    const imageId = this.kittyImageId(url);
+    const cropOption = crop === null ? {} : { crop };
+    const uploaded = this.kittyUploaded.has(imageId);
+    const sequence = uploaded
+      ? kittyPlacement({ imageId, columns, rows, ...cropOption })
+      : encodeKitty(payload, {
+          columns,
+          rows,
+          imageId,
+          moveCursor: false,
+          ...cropOption,
+        });
+    if (!uploaded) {
+      this.kittyUploaded.add(imageId);
+    }
+    return (this.env.TMUX ?? "").length > 0 ? wrapTmuxPassthrough(sequence) : sequence;
+  }
+
+  private inlineImageEscape(
+    url: string,
+    columns: number,
+    fullRows: number,
+    hiddenRows: number,
+    visibleRows: number,
+  ): string | null {
+    if (this.protocolValue !== "kitty") {
+      return this.imageEscapes.get(url) ?? null;
+    }
+    const size = this.imageSizes.get(url);
+    if (size === undefined) {
+      return null;
+    }
+    const crop = cropImageRect(size.width, size.height, fullRows, hiddenRows, visibleRows);
+    const renderedRows = crop?.rows ?? visibleRows;
+    return this.kittyInlineEscape(
+      url,
+      columns,
+      renderedRows,
+      crop === null ? null : { sourceY: crop.sourceY, sourceHeight: crop.sourceHeight },
+    );
+  }
+
+  private sideImageRegion(tab: Tab, docIndex: number): SideImageRegion | null {
+    if (docIndex >= tab.doc.length) {
+      return null;
+    }
+    const start = Math.max(0, docIndex - IMAGE_ROWS + 1);
+    for (let index = docIndex; index >= start; index -= 1) {
+      const line = tab.doc[index];
+      if (line === undefined) {
+        break;
+      }
+      if (line.style === "rule" || line.style === "code") {
+        return null;
+      }
+      const side = line.sideImage;
+      if (side === undefined) {
+        continue;
+      }
+      let effectiveRows = side.rows;
+      for (
+        let nextIndex = index + 1;
+        nextIndex < index + side.rows && nextIndex < tab.doc.length;
+        nextIndex += 1
+      ) {
+        const next = tab.doc[nextIndex];
+        if (
+          next === undefined ||
+          next.sideImage !== undefined ||
+          next.style === "rule" ||
+          next.style === "code"
+        ) {
+          effectiveRows = Math.max(1, nextIndex - index);
+          break;
+        }
+      }
+      if (docIndex < index + effectiveRows) {
+        return {
+          anchor: index,
+          image: line.image ?? side.image,
+          cols: side.cols,
+          rows: effectiveRows,
+          focused: line.linkIndex !== undefined && tab.focusedLink === line.linkIndex,
+        };
+      }
+      return null;
+    }
+    return null;
+  }
+
   /** Download and encode visible images when the terminal supports a protocol. */
   async loadVisibleImages(): Promise<void> {
     if (this.protocolValue === "none") {
@@ -1494,7 +1654,7 @@ export class App {
     }
     const tab = this.tab;
     const viewport = this.viewportRows();
-    const visible = tab.doc.slice(tab.scroll, tab.scroll + viewport);
+    const visible = tab.doc.slice(Math.max(0, tab.scroll - IMAGE_ROWS), tab.scroll + viewport);
     const tmux = (this.env.TMUX ?? "").length > 0;
     let boxesAdded = false;
     for (const line of visible) {
@@ -1502,9 +1662,10 @@ export class App {
         continue;
       }
       const url = line.image.url;
-      if (this.imageEscapes.has(url)) {
+      if (this.imageTried.has(url)) {
         continue;
       }
+      this.imageTried.add(url);
       try {
         const bytes = await this.fetchImageImpl(url, this.config);
         this.imageBytes.set(url, bytes);
@@ -1520,12 +1681,15 @@ export class App {
           this.imageEscapes.set(url, null);
           continue;
         }
+        this.imageSizes.set(url, size);
         const fit = fitImageToCells(size.width, size.height, this.sideImageMaxCols(), IMAGE_ROWS);
         this.imageBoxes.set(url, fit);
         boxesAdded = true;
-        const sequence = imageEscape(this.protocolValue, bytes, fit.cols, fit.rows);
-        const wrapped = tmux && sequence !== null ? wrapTmuxPassthrough(sequence) : sequence;
-        this.imageEscapes.set(url, wrapped);
+        if (this.protocolValue !== "kitty") {
+          const sequence = imageEscape(this.protocolValue, bytes, fit.cols, fit.rows);
+          const wrapped = tmux && sequence !== null ? wrapTmuxPassthrough(sequence) : sequence;
+          this.imageEscapes.set(url, wrapped);
+        }
       } catch {
         this.imageEscapes.set(url, null);
         this.imageBoxes.set(url, { cols: 0, rows: 0 });
@@ -1553,6 +1717,14 @@ export class App {
         } catch {
           this.modal = { ...this.modal, failed: true };
           return;
+        }
+      }
+      if (!this.imageSizes.has(this.modal.url)) {
+        try {
+          const size = measureImage(bytes);
+          this.imageSizes.set(this.modal.url, size);
+        } catch {
+          // Keep image without dimensions; modal fit will fail cleanly.
         }
       }
       this.buildModalEscape(bytes);
@@ -1746,25 +1918,6 @@ export class App {
         rows.push({ text: "", image: null });
         continue;
       }
-      if (line.sideImage !== undefined) {
-        const sideImage = line.sideImage;
-        for (let r = 0; r < sideImage.rows; r += 1) {
-          const screenRow = firstRow + i + r;
-          if (screenRow <= this.height - 2) {
-            this.imageHits.set(screenRow, {
-              image: sideImage.image,
-              colStart: MARGIN,
-              colEnd: MARGIN + sideImage.cols,
-            });
-          }
-        }
-      } else if (line.image !== null) {
-        this.imageHits.set(firstRow + i, {
-          image: line.image,
-          colStart: 0,
-          colEnd: this.width,
-        });
-      }
       if (line.style === "rule") {
         rows.push({
           text: `${indent}\x1b[2m${"─".repeat(this.contentWidth())}\x1b[22m`,
@@ -1797,18 +1950,63 @@ export class App {
           })),
         );
       }
-      const screenRow = firstRow + i;
-      const spanRows = line.sideImage?.rows ?? IMAGE_ROWS;
-      const fitsAboveStatus =
-        line.image !== null && screenRow + spanRows <= Math.max(4, this.height) - 2;
-      const image =
-        line.image === null || !fitsAboveStatus || focusedImage
-          ? null
-          : (this.imageEscapes.get(line.image.url) ?? null);
+      let rowImage: string | null = null;
+      let overlay = false;
+      const region = this.sideImageRegion(tab, docIndex);
+      if (region !== null) {
+        const firstVisibleDoc = Math.max(tab.scroll, region.anchor);
+        if (docIndex === firstVisibleDoc) {
+          const hiddenRows = firstVisibleDoc - region.anchor;
+          const imageOffset = firstVisibleDoc - tab.scroll;
+          const startRow = CONTENT_ROW + imageOffset;
+          const available = Math.max(0, this.height - 2 - startRow);
+          let visibleRows = Math.min(region.rows - hiddenRows, viewport - imageOffset, available);
+          if (this.protocolValue !== "kitty" && (hiddenRows > 0 || visibleRows < region.rows)) {
+            visibleRows = 0;
+          }
+          if (visibleRows > 0) {
+            if (!region.focused) {
+              for (let offset = 0; offset < visibleRows; offset += 1) {
+                const screenRow = startRow + offset;
+                if (screenRow < this.height - 2) {
+                  this.imageHits.set(screenRow, {
+                    image: region.image,
+                    colStart: MARGIN,
+                    colEnd: MARGIN + region.cols,
+                  });
+                }
+              }
+              const sequence = region.focused
+                ? null
+                : this.inlineImageEscape(
+                    region.image.url,
+                    region.cols,
+                    region.rows,
+                    hiddenRows,
+                    visibleRows,
+                  );
+              if (sequence !== null) {
+                rowImage = sequence;
+                overlay = true;
+              }
+            }
+          }
+        }
+      } else if (line.image !== null) {
+        this.imageHits.set(firstRow + i, {
+          image: line.image,
+          colStart: 0,
+          colEnd: this.width,
+        });
+        if (!focusedImage) {
+          rowImage = this.imageEscapes.get(line.image.url) ?? null;
+        }
+      }
       rows.push({
         text: lineIndent(indent, styled.text),
-        image,
-        ...(image !== null ? { col: MARGIN + 1 } : {}),
+        image: rowImage,
+        ...(rowImage !== null ? { col: MARGIN + 1 } : {}),
+        ...(rowImage !== null && overlay ? { overlay: true } : {}),
       });
     }
     return rows;

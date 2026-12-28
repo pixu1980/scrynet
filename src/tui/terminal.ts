@@ -1,4 +1,8 @@
-import { wrapTmuxPassthrough } from "../render/images.js";
+import {
+  deleteAllKittyImages,
+  deleteAllKittyPlacements,
+  wrapTmuxPassthrough,
+} from "../render/images.js";
 import type { App, ScreenRow } from "./app.js";
 
 const ESC = "\x1b[";
@@ -94,7 +98,7 @@ export function frameString(
       return;
     }
     out += `${ESC}${index + 1};1H${ESC}2K`;
-    if (row.image !== null) {
+    if (row.image !== null && row.overlay !== true) {
       if (bar.length > 0) {
         out += bar;
       }
@@ -129,9 +133,18 @@ export function runTerminal(app: App): Promise<void> {
   let { cols, rows } = terminalSize(stdout.columns, stdout.rows);
   app.resize(cols, rows);
   const tmux = (process.env.TMUX ?? "").length > 0;
-  const kittyClear = "\x1b_Ga=d,d=a,q=2\x1b\\";
   const clearImages =
-    app.protocol === "kitty" ? (tmux ? wrapTmuxPassthrough(kittyClear) : kittyClear) : "";
+    app.protocol === "kitty"
+      ? tmux
+        ? wrapTmuxPassthrough(deleteAllKittyPlacements())
+        : deleteAllKittyPlacements()
+      : "";
+  const deleteImages =
+    app.protocol === "kitty"
+      ? tmux
+        ? wrapTmuxPassthrough(deleteAllKittyImages())
+        : deleteAllKittyImages()
+      : "";
   stdin.setRawMode(true);
   stdin.resume();
   const kittyKeyboard = supportsKittyKeyboard(process.env);
@@ -154,7 +167,7 @@ export function runTerminal(app: App): Promise<void> {
       }
       done = true;
       stdout.write(
-        `\x1b]2;\x07\x1b[?2004l${kittyKeyboard ? "\x1b[<u" : ""}\x1b[?1006l\x1b[?1003l\x1b[?25h\x1b[?1049l`,
+        `${deleteImages}\x1b]2;\x07\x1b[?2004l${kittyKeyboard ? "\x1b[<u" : ""}\x1b[?1006l\x1b[?1003l\x1b[?25h\x1b[?1049l`,
       );
       stdin.setRawMode(false);
       stdin.pause();

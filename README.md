@@ -60,8 +60,9 @@ scrynet --help / --version
 - Optional headless fallback in system Chrome (`playwright-core`) for pages
   that need JavaScript; optional reader mirror fallback for blocked sites.
 - Clean markdown rendering with ANSI styling, OSC 8 clickable links, inline
-  images (kitty/iTerm2/sixel) with zoom modal, text selection and clipboard
-  copy/paste via OSC 52.
+  images (kitty with chunked transmission, cached placements and scroll
+  cropping; iTerm2/sixel) with click-to-zoom modal, text selection and
+  clipboard copy/paste via OSC 52.
 - Browser-style tabs with marquee titles, hover close button, `+` button,
   session restore, history snapshots, bookmarks, in-page search, export.
 - Theme-safe monochrome styling (bold/dim/italic/underline/inverse attributes,

@@ -358,8 +358,8 @@ describe("App images", () => {
     await app.loadVisibleImages();
     const row = app.render().find((image) => image.image?.includes("\x1b_Ga=T"));
     expect(row?.image).toContain("\x1b_Ga=T");
-    // 1x1 square image: fitted to 8 rows x 16 cols and left-aligned in the margin
-    expect(row?.image).toContain("c=16,r=8;");
+    // Square image: fitted to 8 rows x 16 cols and left-aligned in the margin
+    expect(row?.image).toMatch(/c=16,r=8/);
     expect(row?.col).toBe(3);
   });
 
@@ -400,11 +400,74 @@ describe("App images", () => {
     const beside = app.activeTab.doc[imageDoc + 1];
     expect(beside?.text).toBe(`${" ".repeat(18)}after`);
     const atTop = app.render();
-    expect(atTop[4 + imageDoc]?.image).toBeNull();
+    expect(atTop[4 + imageDoc]?.image).toContain("\x1b_Ga=T");
+    expect(atTop[4 + imageDoc]?.image).toContain("r=6");
+    expect(atTop[4 + imageDoc]?.image).toContain("y=0");
+    expect(atTop[4 + imageDoc]?.image).toContain("h=48");
     app.handleKeys("jj");
     const scrolled = app.render();
-    expect(scrolled[4 + imageDoc - 2]?.image).toContain("\x1b_Ga=T");
+    expect(scrolled[4 + imageDoc - 2]?.image).toContain("\x1b_Ga=p");
+    expect(scrolled[4 + imageDoc - 2]?.image).toContain("r=8");
+    expect(scrolled[4 + imageDoc - 2]?.image).not.toContain("y=");
     expect(scrolled[4 + imageDoc - 1]?.text).toContain("after");
+  });
+
+  it("uploads a Kitty image once with an id and reuses placement commands", async () => {
+    const app = imageApp("kitty", async () => testPng()).app;
+    await app.openUrl("https://ex.com/a");
+    await app.loadVisibleImages();
+    const first = app.render().find((row) => row.image?.includes("\x1b_Ga=T"));
+    expect(first?.image).toMatch(/i=\d+/);
+    expect(first?.image).not.toContain("a=p");
+    const id = /i=(\d+)/.exec(first?.image ?? "")?.[1];
+    const second = app.render().find((row) => row.image?.includes("\x1b_Ga=p"));
+    expect(second?.image).toContain(`i=${id}`);
+    expect(second?.image).toMatch(/c=16,r=8/);
+    expect(second?.image).not.toContain("m=0;");
+    expect((second?.image ?? "").length).toBeLessThan((first?.image ?? "").length);
+  });
+
+  it("crops partially scrolled Kitty images and keeps them clickable", async () => {
+    const app = makeApp({
+      protocol: "kitty",
+      width: 80,
+      height: 20,
+      loadPageImpl: async (url) => ({
+        url,
+        article: article({
+          html: `<p>${"before words ".repeat(120)}</p><img src="https://ex.com/i.png" alt="pic"><p>${"after words ".repeat(160)}</p>`,
+          text: "before after",
+          images: [{ index: 1, alt: "pic", url: "https://ex.com/i.png" }],
+          links: [],
+        }),
+        usedHeadless: false,
+      }),
+      fetchImageImpl: async () => testPng(64, 64),
+    }).app;
+    await app.openUrl("https://ex.com/a");
+    const anchor = app.activeTab.doc.findIndex((line) => line.style === "image");
+    expect(anchor).toBeGreaterThanOrEqual(0);
+    while (app.activeTab.scroll < anchor) {
+      app.handleKeys("j");
+    }
+    await app.loadVisibleImages();
+    app.render();
+    while (app.activeTab.scroll < anchor + 2) {
+      app.handleKeys("j");
+    }
+    const rows = app.render();
+    const top = rows[4];
+    expect(top?.image).toContain("\x1b_Ga=p");
+    expect(top?.image).toContain("c=16");
+    expect(top?.image).toContain("r=6");
+    expect(top?.image).toContain("y=16");
+    expect(top?.image).toContain("h=48");
+    expect(top?.overlay).toBe(true);
+    app.handleKeys("\x1b[<0;3;5M");
+    app.handleKeys("\x1b[<0;3;5m");
+    expect(app.mode).toBe("image");
+    const modal = app.render();
+    expect(modal.some((row) => row.image?.includes("\x1b_Ga=T"))).toBe(true);
   });
 
   it("skips image fetching when the protocol is none", async () => {
@@ -1122,6 +1185,7 @@ describe("App selection layout stability", () => {
     await app.openUrl("https://ex.com/a");
     await app.loadVisibleImages();
     const strip = (text: string) => text.replaceAll("\x1b", "").replace(/\[[0-9;]*m/g, "");
+    app.render();
     const before = app.render();
     app.handleKeys("\x1b[<0;3;5M");
     app.handleKeys("\x1b[<32;30;9M");

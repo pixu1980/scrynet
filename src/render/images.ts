@@ -456,12 +456,150 @@ function toBase64(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString("base64");
 }
 
+export interface KittyCrop {
+  readonly sourceY: number;
+  readonly sourceHeight: number;
+}
+
+export interface KittyImageOptions {
+  readonly columns?: number;
+  readonly rows?: number;
+  readonly imageId?: number;
+  readonly moveCursor?: boolean;
+  readonly crop?: KittyCrop;
+}
+
+export interface KittyPlacementOptions extends KittyImageOptions {
+  readonly imageId: number;
+  readonly columns: number;
+  readonly rows: number;
+}
+
+const KITTY_CHUNK_SIZE = 4096;
+
+/** Random Kitty image id in [1, 0x7fffffff] (Konsole treats larger ids as zero). */
+export function allocateImageId(): number {
+  return Math.floor(Math.random() * 0x7fffffff) + 1;
+}
+
+function kittyControls(options: KittyImageOptions): string[] {
+  const params = ["a=T", "f=100", "q=2"];
+  if (options.moveCursor === false) {
+    params.push("C=1");
+  }
+  if (options.columns !== undefined) {
+    params.push(`c=${Math.max(1, Math.floor(options.columns))}`);
+  }
+  if (options.rows !== undefined) {
+    params.push(`r=${Math.max(1, Math.floor(options.rows))}`);
+  }
+  if (options.imageId !== undefined) {
+    params.push(`i=${options.imageId}`);
+  }
+  if (options.crop !== undefined) {
+    params.push(`y=${options.crop.sourceY}`, `h=${options.crop.sourceHeight}`);
+  }
+  return params;
+}
+
+/** Encode a base64 PNG as a Kitty transmission, chunked at 4096 bytes. */
+export function encodeKitty(base64Data: string, options: KittyImageOptions = {}): string {
+  const base = kittyControls(options);
+  if (base64Data.length <= KITTY_CHUNK_SIZE) {
+    return `\x1b_G${base.join(",")};${base64Data}\x1b\\`;
+  }
+  const chunks: string[] = [];
+  let offset = 0;
+  let first = true;
+  while (offset < base64Data.length) {
+    const chunk = base64Data.slice(offset, offset + KITTY_CHUNK_SIZE);
+    const last = offset + KITTY_CHUNK_SIZE >= base64Data.length;
+    if (first) {
+      chunks.push(`\x1b_G${base.join(",")},m=1;${chunk}\x1b\\`);
+      first = false;
+    } else if (last) {
+      chunks.push(`\x1b_Gm=0;${chunk}\x1b\\`);
+    } else {
+      chunks.push(`\x1b_Gm=1;${chunk}\x1b\\`);
+    }
+    offset += KITTY_CHUNK_SIZE;
+  }
+  return chunks.join("");
+}
+
+/** Placement-only command referencing an already uploaded Kitty image id. */
+export function kittyPlacement(options: KittyPlacementOptions): string {
+  const params = [
+    "a=p",
+    "q=2",
+    "C=1",
+    `i=${options.imageId}`,
+    `c=${Math.max(1, Math.floor(options.columns))}`,
+    `r=${Math.max(1, Math.floor(options.rows))}`,
+  ];
+  if (options.crop !== undefined) {
+    params.push(`y=${options.crop.sourceY}`, `h=${options.crop.sourceHeight}`);
+  }
+  return `\x1b_G${params.join(",")}\x1b\\`;
+}
+
+export function deleteKittyImage(imageId: number): string {
+  return `\x1b_Ga=d,d=I,i=${imageId},q=2\x1b\\`;
+}
+
+export function deleteAllKittyPlacements(): string {
+  return "\x1b_Ga=d,d=a,q=2\x1b\\";
+}
+
+export function deleteAllKittyImages(): string {
+  return "\x1b_Ga=d,d=A,q=2\x1b\\";
+}
+
+/** Convert PNG or JPEG bytes into the PNG base64 payload Kitty accepts. */
+export function kittyImageData(bytes: Uint8Array): string | null {
+  if (bytes.length === 0) {
+    return null;
+  }
+  if (isPng(bytes)) {
+    return toBase64(bytes);
+  }
+  try {
+    const decoded = decodeImage(bytes);
+    return toBase64(encodePng(decoded.rgba, decoded.width, decoded.height));
+  } catch {
+    return null;
+  }
+}
+
+/** Source crop rectangle for a Kitty image partially hidden above or below the viewport. */
+export function cropImageRect(
+  width: number,
+  height: number,
+  rows: number,
+  hiddenRows: number,
+  visibleRows: number,
+): { readonly sourceY: number; readonly sourceHeight: number; readonly rows: number } | null {
+  const safeRows = Math.max(1, Math.floor(rows));
+  const hidden = Math.max(0, Math.min(safeRows - 1, Math.floor(hiddenRows)));
+  const visible = Math.max(1, Math.min(safeRows - hidden, Math.floor(visibleRows)));
+  if (hidden === 0 && visible >= safeRows) {
+    return null;
+  }
+  const safeHeight = Math.max(1, Math.floor(height));
+  void width;
+  const sourceY = Math.floor((safeHeight * hidden) / safeRows);
+  const sourceEnd = Math.ceil((safeHeight * (hidden + visible)) / safeRows);
+  const sourceHeight = Math.max(1, Math.min(safeHeight, sourceEnd) - Math.min(safeHeight, sourceY));
+  return { sourceY, sourceHeight, rows: visible };
+}
+
 /** Build the terminal escape sequence painting an inline image, or null if unsupported. */
 export function imageEscape(
   protocol: ImageProtocol,
   bytes: Uint8Array,
   cols: number,
   rows: number,
+  imageId?: number,
 ): string | null {
   if (protocol === "none" || bytes.length === 0) {
     return null;
@@ -469,23 +607,16 @@ export function imageEscape(
   const safeCols = Math.max(1, Math.floor(cols));
   const safeRows = Math.max(1, Math.floor(rows));
   if (protocol === "kitty") {
-    let png = bytes;
-    if (!isPng(bytes)) {
-      try {
-        const decoded = decodeImage(bytes);
-        const scaled = downscale(
-          decoded.rgba,
-          decoded.width,
-          decoded.height,
-          safeCols * 8,
-          safeRows * 16,
-        );
-        png = encodePng(scaled.rgba, scaled.width, scaled.height);
-      } catch {
-        return null;
-      }
+    const pngData = kittyImageData(bytes);
+    if (pngData === null) {
+      return null;
     }
-    return `\x1b_Ga=T,f=100,q=2,C=1,c=${safeCols},r=${safeRows};${toBase64(png)}\x1b\\`;
+    return encodeKitty(pngData, {
+      columns: safeCols,
+      rows: safeRows,
+      moveCursor: false,
+      ...(imageId === undefined ? {} : { imageId }),
+    });
   }
   if (protocol === "iterm") {
     return `\x1b]1337;File=inline=1;width=${safeCols};height=${safeRows};preserveAspectRatio=1:${toBase64(bytes)}\x07`;
