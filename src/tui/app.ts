@@ -217,8 +217,8 @@ const NAV_BACK_START = 0;
 const NAV_FORWARD_START = NAV_BACK_START + NAV_BUTTON_WIDTH;
 const NAV_RELOAD_START = NAV_FORWARD_START + NAV_BUTTON_WIDTH;
 const NAV_URL_START = NAV_RELOAD_START + NAV_BUTTON_WIDTH;
-const SETTINGS_LABEL = "[settings]";
-const SETTINGS_COMPACT = "⚙";
+const HOME_ICON = "⌂";
+const SETTINGS_ICON = "⚙";
 const WHEEL_STEP = 1;
 const TAB_ROW = 2;
 const CONTENT_ROW = 4;
@@ -235,7 +235,8 @@ const HELP_LINES = [
   "b/f          back / forward",
   "m            toggle bookmark",
   "v            bookmarks list",
-  "s            settings / theme",
+  "s            settings / theme (top-right ⚙ icon)",
+  "⌂            site root (click home icon or site name)",
   "E            export markdown to file",
   "Tab/S-Tab    focus next / previous link",
   "Enter        open focused link (or 1-9 numbered link)",
@@ -1990,11 +1991,10 @@ export class App {
 
   private topBarLayout(tab: Tab): TopBarLayout {
     const width = this.width;
-    const settingsText = width >= 32 ? SETTINGS_LABEL : SETTINGS_COMPACT;
-    const settingsWidth = Math.min(width, settingsText.length);
+    const settingsWidth = 1;
     const settingsStart = width - settingsWidth;
     const settings = {
-      text: settingsText.slice(0, settingsWidth),
+      text: SETTINGS_ICON,
       start: settingsStart,
       end: width,
     };
@@ -2007,7 +2007,8 @@ export class App {
     let site: TopBarLayout["site"] = null;
     if (siteName.length > 0 && right > navEnd) {
       const available = right - navEnd;
-      const visible = siteName.slice(0, available);
+      const control = `${HOME_ICON} ${siteName}`;
+      const visible = available >= control.length ? control : control.slice(0, available).trimEnd();
       if (visible.length > 0) {
         site = { text: visible, start: right - visible.length, end: right };
         right = site.start;
@@ -2272,7 +2273,7 @@ export class App {
             `${this.themePreferenceValue === name ? ">" : " "} ${index + 1}. ${name} — ${this.themeDescription(name)}`,
         ),
         "",
-        "Left/Right or Tab: cycle · 1-3: select · Esc closes",
+        "Left/Right or Tab: cycle · 1-3: select · Esc closes · ⚙ s",
       ];
       const rows: ScreenRow[] = [];
       for (let index = 0; index < viewport && index < lines.length; index += 1) {

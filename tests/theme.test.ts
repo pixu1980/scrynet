@@ -98,6 +98,8 @@ describe("theme palette", () => {
       links: [{ index: 1, text: "next", url: "https://ex.com/next" }],
       theme: MONO_THEME,
     });
-    expect(mono).not.toMatch(new RegExp("\\x1b\\[(?:3[0-7]|9[0-7]|38;|48;|39m|49m)[0-9;]*m"));
+    expect(mono).not.toMatch(
+      new RegExp(`${String.fromCharCode(27)}\\[(?:3[0-7]|9[0-7]|38;|48;|39m|49m)[0-9;]*m`),
+    );
   });
 });

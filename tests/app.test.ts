@@ -289,6 +289,13 @@ describe("App navigation and rendering", () => {
     const { app } = makeApp();
     app.handleKeys("?");
     expect(app.mode).toBe("help");
+    const helpText = app
+      .render()
+      .map((row) => row.text.replaceAll("\x1b", "").replace(/\[[0-9;]*m/g, ""))
+      .join("\n");
+    expect(helpText).toContain("⌂");
+    expect(helpText).toContain("⚙");
+    expect(helpText).toContain("s            settings");
     app.handleKeys(" ");
     expect(app.mode).toBe("normal");
     app.handleKeys("q");
@@ -1618,7 +1625,9 @@ describe("App linked image Tab focus", () => {
 
 describe("App site label and toolbar hover", () => {
   const strip = (text: string) => text.replaceAll("\x1b", "").replace(/\[[0-9;]*m/g, "");
-  const COLOR_SGR = new RegExp("\\x1b\\[(?:3[0-7]|9[0-7]|38;|48;|39m|49m)[0-9;]*m");
+  const COLOR_SGR = new RegExp(
+    `${String.fromCharCode(27)}\\[(?:3[0-7]|9[0-7]|38;|48;|39m|49m)[0-9;]*m`,
+  );
 
   it("shows the stripped site name, navigates to the site root on click and hides it on blank", async () => {
     const loads: string[] = [];
@@ -1633,14 +1642,23 @@ describe("App site label and toolbar hover", () => {
     expect(strip(app.render()[0]?.text ?? "")).not.toContain("ex.com");
     await app.openUrl("http://www.ex.com:8080/a/b");
     const row = strip(app.render()[0]?.text ?? "");
-    const siteStart = row.lastIndexOf("ex.com");
-    expect(siteStart).toBeGreaterThanOrEqual(0);
-    expect(row).toContain("[settings]");
-    app.handleKeys(`\x1b[<0;${siteStart + 1};1M\x1b[<0;${siteStart + 1};1m`);
+    const iconStart = row.lastIndexOf("⌂");
+    const nameStart = row.lastIndexOf("ex.com");
+    expect(iconStart).toBeGreaterThanOrEqual(0);
+    expect(nameStart).toBe(iconStart + 2);
+    expect(row.slice(iconStart)).toMatch(/^⌂ ex\.com/);
+    expect(row).toContain("⚙");
+    expect(row).not.toContain("[settings]");
+    app.handleKeys(`\x1b[<0;${iconStart + 1};1M\x1b[<0;${iconStart + 1};1m`);
     await app.settle();
     expect(app.activeTab.url).toBe("http://www.ex.com:8080/");
     expect(loads.at(-1)).toBe("http://www.ex.com:8080/");
-    expect(strip(app.render()[0]?.text ?? "")).toContain("ex.com");
+    await app.openUrl("http://www.ex.com:8080/other");
+    const row2 = strip(app.render()[0]?.text ?? "");
+    const nameStart2 = row2.lastIndexOf("ex.com");
+    app.handleKeys(`\x1b[<0;${nameStart2 + 1};1M\x1b[<0;${nameStart2 + 1};1m`);
+    await app.settle();
+    expect(app.activeTab.url).toBe("http://www.ex.com:8080/");
   });
 
   it("keeps truncated top bar hit cells aligned for site and settings", async () => {
@@ -1668,6 +1686,33 @@ describe("App site label and toolbar hover", () => {
     expect(settingsStart).toBe(29);
     app.handleKeys(`\x1b[<35;${settingsStart + 1};1M`);
     expect(app.render()[0]?.text).toContain("\x1b[1;7m⚙\x1b[0m");
+  });
+
+  it("aligns home and gear icons at 30, 40, 50 and 80 columns", async () => {
+    for (const width of [30, 40, 50, 80]) {
+      const { app } = makeApp({
+        width,
+        height: 16,
+        loadPageImpl: async (url) => ({
+          url,
+          article: article({ title: `A long title ${"with words ".repeat(8)}` }),
+          usedHeadless: false,
+        }),
+      });
+      await app.openUrl("https://www.example.org/a/very/long/path");
+      const plain = strip(app.render()[0]?.text ?? "");
+      expect(plain.length).toBe(width);
+      expect(plain.endsWith("⚙")).toBe(true);
+      const iconStart = plain.lastIndexOf("⌂");
+      expect(iconStart).toBeGreaterThanOrEqual(12);
+      const hover = `\x1b[<35;${iconStart + 1};1M`;
+      app.handleKeys(hover);
+      expect(app.render()[0]?.text).toContain("\x1b[1;7m");
+      const press = `\x1b[<0;${iconStart + 1};1M\x1b[<0;${iconStart + 1};1m`;
+      app.handleKeys(press);
+      await app.settle();
+      expect(app.activeTab.url).toBe("https://www.example.org/");
+    }
   });
 
   it("updates the site name when switching tabs", async () => {
@@ -1706,9 +1751,10 @@ describe("App site label and toolbar hover", () => {
     expect(row()).toContain("\x1b[2m ←  \x1b[22m".length > 0 ? "\x1b[22m" : "");
     const plain = strip(row());
     const siteStart = plain.lastIndexOf("ex.com");
-    const settingsStart = plain.indexOf("[settings]");
-    expect(siteStart).toBeGreaterThan(0);
-    expect(settingsStart).toBeGreaterThan(0);
+    const iconStart = plain.lastIndexOf("⌂");
+    const settingsStart = plain.lastIndexOf("⚙");
+    expect(siteStart).toBeGreaterThan(iconStart);
+    expect(settingsStart).toBe(plain.length - 1);
     const hover = (col: number) => app.handleKeys(`\x1b[<35;${col + 1};1M`);
     hover(0);
     expect(row()).toContain("\x1b[1;7m ←  \x1b[0m");
@@ -1717,10 +1763,12 @@ describe("App site label and toolbar hover", () => {
     expect(row()).not.toContain("\x1b[1;7m ←  \x1b[0m");
     hover(8);
     expect(row()).toContain("\x1b[1;7m ↻  \x1b[0m");
+    hover(iconStart);
+    expect(row()).toContain("\x1b[1;7m⌂ ex.com\x1b[0m");
     hover(siteStart);
-    expect(row()).toContain("\x1b[1;7mex.com\x1b[0m");
+    expect(row()).toContain("\x1b[1;7m⌂ ex.com\x1b[0m");
     hover(settingsStart);
-    expect(row()).toContain("\x1b[1;7m[settings]\x1b[0m");
+    expect(row()).toContain("\x1b[1;7m⚙\x1b[0m");
     app.handleKeys("\x1b[<35;1;3M"); // mouse leave to tab row
     expect(row()).not.toContain("\x1b[1;7m");
   });
@@ -1794,14 +1842,16 @@ describe("App site label and toolbar hover", () => {
 
 describe("App settings and theme persistence", () => {
   const strip = (text: string) => text.replaceAll("\x1b", "").replace(/\[[0-9;]*m/g, "");
-  const COLOR_SGR = new RegExp("\\x1b\\[(?:3[0-7]|9[0-7]|38;|48;|39m|49m)[0-9;]*m");
+  const COLOR_SGR = new RegExp(
+    `${String.fromCharCode(27)}\\[(?:3[0-7]|9[0-7]|38;|48;|39m|49m)[0-9;]*m`,
+  );
 
   it("opens settings button with mouse, selects themes by click/keyboard and Esc closes", async () => {
     const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "scrynet-settings-")) };
     const { app } = makeApp({ env });
     await app.openUrl("https://ex.com/a");
     const top = strip(app.render()[0]?.text ?? "");
-    const settingsStart = top.indexOf("[settings]");
+    const settingsStart = top.lastIndexOf("⚙");
     expect(settingsStart).toBeGreaterThanOrEqual(0);
     app.handleKeys(`\x1b[<0;${settingsStart + 1};1M\x1b[<0;${settingsStart + 1};1m`);
     expect(app.mode).toBe("settings");
