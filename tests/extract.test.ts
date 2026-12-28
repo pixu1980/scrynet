@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import { BUILTIN_BLOCKLIST } from "../src/config/config.js";
 import { extractPage } from "../src/extract/readability.js";
 import { pruneBoilerplate } from "../src/extract/strip.js";
+import { buildDocument } from "../src/render/document.js";
+import { articleToMarkdown } from "../src/render/markdown.js";
 
 const PAGE = `<!doctype html>
 <html>
@@ -293,5 +295,32 @@ describe("dout.dev-like feed and post extraction", () => {
     const page = extractPage(html, "https://dout.dev/posts/classless.html", BUILTIN_BLOCKLIST);
     expect(page.title).toBe("Classless CSS: Attributes as a Component API");
     expect(page.text).toContain("A Class List Is an Unordered Bag of Tokens");
+  });
+});
+
+describe("multiline code blocks", () => {
+  it("preserves pre line breaks, indentation and blank lines through markdown and document", () => {
+    const html = `<!doctype html><html><head><title>Code Post</title></head><body>
+      <article>
+        <h1>Code Post</h1>
+        <p>${"Article prose before the example with enough words for Readability. ".repeat(8)}</p>
+        <pre><code>&lt;button class="primary"&gt;
+  {{icon}}
+
+&lt;/button&gt;\x1b\x07\u009b</code></pre>
+        <p>${"Article prose after the example with enough words for Readability. ".repeat(8)}</p>
+      </article>
+    </body></html>`;
+    const page = extractPage(html, "https://ex.com/code", BUILTIN_BLOCKLIST);
+    expect(page.html).toContain("\n");
+    expect(page.html).not.toContain("\x1b");
+    expect(page.html).not.toContain("\x07");
+    expect(page.html).not.toContain("\u009b");
+    const markdown = articleToMarkdown(page);
+    expect(markdown).toContain('```\n<button class="primary">\n  {{icon}}\n\n</button>\n```');
+    const doc = buildDocument(markdown, 80, page.images);
+    const codeLines = doc.filter((line) => line.style === "code").map((line) => line.text);
+    expect(codeLines).toEqual(['<button class="primary">', "  {{icon}}", "", "</button>"]);
+    expect(doc.some((line) => line.text.includes("```"))).toBe(false);
   });
 });

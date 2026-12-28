@@ -89,6 +89,27 @@ describe("runCli", () => {
     expect(io.out.join("")).toContain("Hello world");
   });
 
+  it("exports multi-line code blocks with indentation and blank lines", async () => {
+    const io = capture();
+    const code = await runCli(["--export", "https://ex.com/code"], {
+      ...io,
+      env: { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "scrynet-cli-")) },
+      home: "/home/u",
+      loadPageImpl: async (url) => ({
+        url,
+        article: {
+          ...article(),
+          html: "<pre><code>line one\n  line two\n\nline four</code></pre>",
+          text: "line one line two line four",
+        },
+        usedHeadless: false,
+      }),
+    });
+    expect(code).toBe(0);
+    const output = io.out.join("");
+    expect(output).toContain("```\nline one\n  line two\n\nline four\n```");
+  });
+
   it("reports export failures on stderr with exit code 1", async () => {
     const io = capture();
     const code = await runCli(["--export", "https://ex.com/a"], {

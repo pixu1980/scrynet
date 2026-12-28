@@ -1,4 +1,5 @@
 import type { PageImage } from "../extract/readability.js";
+import { stripControlCharsPreserveLayout } from "../sanitize.js";
 import { placeholderFor } from "./images.js";
 import { applyStarRun } from "./stars.js";
 
@@ -474,17 +475,22 @@ export function buildDocument(
     }
   };
 
-  for (const raw of markdown.split("\n")) {
-    const line = raw.replace(/\s+$/, "");
+  const expandTabs = (text: string): string => text.replace(/\t/g, "    ");
+  for (const raw of markdown.replace(/\r\n?/g, "\n").split("\n")) {
     if (inCode) {
-      if (line.startsWith("```")) {
+      if (raw.trim().startsWith("```")) {
         inCode = false;
         continue;
       }
       sideState.current = null;
-      lines.push({ text: line, style: "code", image: null });
+      lines.push({
+        text: expandTabs(stripControlCharsPreserveLayout(raw)),
+        style: "code",
+        image: null,
+      });
       continue;
     }
+    const line = raw.replace(/\s+$/, "");
     if (line.startsWith("```")) {
       inCode = true;
       continue;

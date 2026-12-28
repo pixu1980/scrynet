@@ -2,7 +2,7 @@ class Scrynet < Formula
   desc "Terminal browser that fetches pages as clean, tracker-free markdown"
   homepage "https://pixu1980.github.io/scrynet/"
   url "https://github.com/pixu1980/scrynet/releases/download/v0.1.0/scrynet-0.1.0.tar.gz"
-  sha256 "e0a0ea5e24bd6778f586705ef24454f49677d49d4e9336f4d079ae53ea46d581"
+  sha256 "fff0748451ef1aa04b5a2189a25dc56c901038f2161280c01ce9e6012c7bdb58"
   license "MIT"
 
   depends_on "node"

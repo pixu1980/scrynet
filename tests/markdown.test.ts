@@ -235,3 +235,18 @@ describe("linked images", () => {
     expect(md).toContain("[![Photo](https://ex.com/photo.png)][1]");
   });
 });
+
+describe("multiline pre code", () => {
+  it("keeps line breaks, blank lines, indentation and tabs while stripping controls", () => {
+    const md = articleToMarkdown({
+      title: "T",
+      html: "<pre><code>line 1\r\n  line 2\n\n\tline 3\x1b\x07\u009b</code></pre>",
+      text: "x",
+      links: [],
+      images: [],
+    });
+    expect(md).toContain("```\nline 1\n  line 2\n\n\tline 3\n```");
+    expect(md).not.toContain("\x1b");
+    expect(md).not.toContain("\x07");
+  });
+});

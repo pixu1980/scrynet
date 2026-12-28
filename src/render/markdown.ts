@@ -1,6 +1,6 @@
 import { parseHTML } from "linkedom";
 import type { ExtractedPage } from "../extract/readability.js";
-import { stripControlChars } from "../sanitize.js";
+import { stripControlChars, stripControlCharsPreserveLayout } from "../sanitize.js";
 
 const HEADING_TAGS: Record<string, number> = { H1: 1, H2: 2, H3: 3, H4: 4, H5: 5, H6: 6 };
 const CONTAINER_TAGS = new Set([
@@ -233,7 +233,9 @@ function block(node: Node, linkIndex: Map<string, number>, depth: number): strin
     return "---";
   }
   if (tag === "PRE") {
-    const code = (element.textContent ?? "").replace(/\n+$/, "");
+    const code = stripControlCharsPreserveLayout(element.textContent ?? "")
+      .replace(/\r\n?/g, "\n")
+      .replace(/\n+$/, "");
     return `\`\`\`\n${code}\n\`\`\``;
   }
   if (tag === "BLOCKQUOTE") {

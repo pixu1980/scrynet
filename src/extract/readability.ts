@@ -1,7 +1,7 @@
 import { Readability } from "@mozilla/readability";
 import { parseHTML } from "linkedom";
 import { resolveLink } from "../fetch/url.js";
-import { stripControlChars } from "../sanitize.js";
+import { stripControlChars, stripControlCharsPreserveLayout } from "../sanitize.js";
 import { pruneBoilerplate, stripElements } from "./strip.js";
 
 export interface PageLink {
@@ -168,7 +168,7 @@ function snapshotRoot(element: Element | null): RootSnapshot | null {
     textLength: textLength(element),
     cardCount: countCardItems(element),
     html: element.innerHTML,
-    text: stripControlChars((element.textContent ?? "").trim()),
+    text: stripControlCharsPreserveLayout((element.textContent ?? "").trim()),
   };
 }
 
@@ -238,7 +238,7 @@ export function extractPage(
     if (article !== null && typeof article.content === "string") {
       contentHtml = article.content;
       title = stripControlChars((article.title ?? "").trim());
-      text = stripControlChars((article.textContent ?? "").trim());
+      text = stripControlCharsPreserveLayout((article.textContent ?? "").trim());
     }
   } catch {
     contentHtml = "";
@@ -273,7 +273,7 @@ export function extractPage(
       root = mainSnapshot;
     }
     contentHtml = root?.html ?? "";
-    text = stripControlChars(root?.text ?? "");
+    text = stripControlCharsPreserveLayout(root?.text ?? "");
     title = documentTitle;
   }
 
@@ -302,8 +302,8 @@ export function extractPage(
     safeHeading.length > 0 && (baseTitle.length === 0 || (!listingLike && genericTitle));
   return {
     title: useHeading ? safeHeading : baseTitle.length > 0 ? baseTitle : stripControlChars(pageUrl),
-    html: stripControlChars(contentHtml),
-    text: stripControlChars(text),
+    html: stripControlCharsPreserveLayout(contentHtml),
+    text: stripControlCharsPreserveLayout(text),
     links,
     images,
   };

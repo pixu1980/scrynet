@@ -428,3 +428,35 @@ describe("linked image doc lines", () => {
     expect(rendered).toContain("[image: Photo]");
   });
 });
+
+describe("code block lines", () => {
+  it("keeps one code doc line per source line without reflowing and hides fences", () => {
+    const longLine = `<button class="primary medium circle icon" data-controller="menu">${"x".repeat(30)}</button>`;
+    const md = [
+      "Before",
+      "",
+      "```",
+      "<button>",
+      "  {{icon}}",
+      "",
+      "\tindented",
+      longLine,
+      "</button>",
+      "```",
+      "",
+      "After",
+    ].join("\n");
+    const doc = buildDocument(md, 30, []);
+    const codeLines = doc.filter((line) => line.style === "code").map((line) => line.text);
+    expect(codeLines).toEqual([
+      "<button>",
+      "  {{icon}}",
+      "",
+      "    indented",
+      longLine,
+      "</button>",
+    ]);
+    expect(doc.some((line) => line.text.includes("```"))).toBe(false);
+    expect(renderLine("  {{icon}}", { style: "code", links: [] })).toContain("  {{icon}}");
+  });
+});
