@@ -579,3 +579,47 @@ describe("consecutive side images", () => {
     }
   });
 });
+
+describe("content normalization in buildDocument", () => {
+  it("dedupes repeated blocks but keeps lists, tables and distinct links", () => {
+    const markdown = [
+      "Same paragraph.",
+      "",
+      "Same paragraph.",
+      "",
+      "## Heading",
+      "",
+      "## Heading",
+      "",
+      "News to go",
+      "",
+      "News to go",
+      "",
+      "News to go",
+      "",
+      "Same [label][1]",
+      "",
+      "Same [label][2]",
+      "",
+      "- [same][1]",
+      "- [same][1]",
+      "",
+      "| A | B |",
+      "| A | B |",
+    ].join("\n");
+    const links = [
+      { index: 1, text: "same", url: "https://ex.com/a" },
+      { index: 2, text: "same", url: "https://ex.com/b" },
+    ];
+    const doc = buildDocument(markdown, 80, []);
+    const texts = doc.map((line) => line.text);
+    expect(texts.filter((text) => text === "Same paragraph.")).toHaveLength(1);
+    expect(texts.filter((text) => text === "## Heading")).toHaveLength(1);
+    expect(texts.some((text) => text.includes("News to go"))).toBe(false);
+    expect(texts).toContain("Same [label][1]");
+    expect(texts).toContain("Same [label][2]");
+    expect(texts.filter((text) => text === "- [same][1]")).toHaveLength(2);
+    expect(texts.filter((text) => text === "| A | B |")).toHaveLength(2);
+    expect(links).toHaveLength(2);
+  });
+});

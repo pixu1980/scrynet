@@ -1,6 +1,7 @@
 import { parseHTML } from "linkedom";
 import type { ExtractedPage } from "../extract/readability.js";
 import { stripControlChars, stripControlCharsPreserveLayout } from "../sanitize.js";
+import { normalizeMarkdown } from "./normalize.js";
 import { alignPipeTable } from "./table.js";
 
 const HEADING_TAGS: Record<string, number> = { H1: 1, H2: 2, H3: 3, H4: 4, H5: 5, H6: 6 };
@@ -449,5 +450,5 @@ export function articleToMarkdown(page: ExtractedPage): string {
     const references = page.links.map((link) => `[${link.index}] ${link.url}`).join("\n");
     parts.push(`## Links\n${references}`);
   }
-  return parts.join("\n\n");
+  return normalizeMarkdown(parts.join("\n\n"));
 }

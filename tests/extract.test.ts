@@ -374,3 +374,29 @@ describe("adnkronos sidebar extraction", () => {
     }
   });
 });
+
+describe("reusable content normalization", () => {
+  it("removes repeated card eyebrow badges from extraction but keeps distinct card titles and links", () => {
+    const cards = Array.from(
+      { length: 4 },
+      (_, index) =>
+        `<article class="art-video"><figure><img src="/thumb/${index}.jpg" alt=""></figure><div class="art-main"><header class="sfondo_oc"><div class="light-up"><span></span> News to go </div><div class="title"></div></header></div></article>`,
+    ).join("");
+    const titles = Array.from(
+      { length: 3 },
+      (_, index) =>
+        `<article><header><h3><a href="/story/${index}">Story number ${index}</a></h3></header><p>Distinct excerpt number ${index} with enough words for article prose.</p></article>`,
+    ).join("");
+    const html = `<!doctype html><html><head><title>Adn Home</title></head><body>
+      <main><article><h1>Adn Home</h1><p>${"Main editorial content with enough words for Readability extraction. ".repeat(12)}</p></article>
+      <section>${cards}</section><section>${titles}</section></main></body></html>`;
+    const page = extractPage(html, "https://www.adnkronos.com/", BUILTIN_BLOCKLIST);
+    const markdown = articleToMarkdown(page);
+    expect((markdown.match(/News to go/gi) ?? []).length).toBe(0);
+    expect(markdown).not.toContain("News to go\n\nNews to go");
+    for (let index = 0; index < 3; index += 1) {
+      expect(markdown).toContain(`Story number ${index}`);
+      expect(markdown).toContain(`https://www.adnkronos.com/story/${index}`);
+    }
+  });
+});

@@ -316,3 +316,29 @@ describe("aligned pipe tables", () => {
     expect(md).toContain(`| Head | Two |\n${"-".repeat(14)}\n| a    | b   |`);
   });
 });
+
+describe("normalization in articleToMarkdown", () => {
+  it("drops repeated card eyebrow labels and duplicate blocks while keeping links", () => {
+    const cards = Array.from(
+      { length: 4 },
+      (_, index) =>
+        `<article class="art-video"><div class="light-up">News to go</div><div class="title"></div></article>`,
+    ).join("");
+    const md = articleToMarkdown({
+      title: "Home",
+      html: `<article><h1>Home</h1><p>Same repeated paragraph that has enough words to stay prose.</p><p>Same repeated paragraph that has enough words to stay prose.</p></article>${cards}<p><a href="https://ex.com/one">Read</a> <a href="https://ex.com/two">Read</a></p>`,
+      text: "Home Same",
+      links: [
+        { index: 1, text: "Read", url: "https://ex.com/one" },
+        { index: 2, text: "Read", url: "https://ex.com/two" },
+      ],
+      images: [],
+    });
+    expect(md).not.toContain("News to go");
+    expect((md.match(/Same repeated paragraph/g) ?? []).length).toBe(1);
+    expect(md).toContain("[Read][1]");
+    expect(md).toContain("[Read][2]");
+    expect(md).toContain("[1] https://ex.com/one");
+    expect(md).toContain("[2] https://ex.com/two");
+  });
+});

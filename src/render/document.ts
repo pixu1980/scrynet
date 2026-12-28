@@ -1,6 +1,7 @@
 import type { PageImage } from "../extract/readability.js";
 import { stripControlCharsPreserveLayout } from "../sanitize.js";
 import { placeholderFor } from "./images.js";
+import { normalizeMarkdown } from "./normalize.js";
 import { applyStarRun } from "./stars.js";
 import {
   alignTableBlock,
@@ -492,7 +493,7 @@ export function buildDocument(
   };
 
   const expandTabs = (text: string): string => text.replace(/\t/g, "    ");
-  const markdownLines = markdown.replace(/\r\n?/g, "\n").split("\n");
+  const markdownLines = normalizeMarkdown(markdown).split("\n");
   for (let lineIndex = 0; lineIndex < markdownLines.length; lineIndex += 1) {
     const raw = markdownLines[lineIndex] ?? "";
     if (inCode) {
