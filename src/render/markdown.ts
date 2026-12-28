@@ -1,6 +1,7 @@
 import { parseHTML } from "linkedom";
 import type { ExtractedPage } from "../extract/readability.js";
 import { stripControlChars, stripControlCharsPreserveLayout } from "../sanitize.js";
+import { alignPipeTable } from "./table.js";
 
 const HEADING_TAGS: Record<string, number> = { H1: 1, H2: 2, H3: 3, H4: 4, H5: 5, H6: 6 };
 const CONTAINER_TAGS = new Set([
@@ -205,12 +206,14 @@ function listBlock(element: Element, linkIndex: Map<string, number>, depth: numb
 }
 
 function tableBlock(element: Element, linkIndex: Map<string, number>): string {
-  const rows: string[] = [];
-  for (const row of Array.from(element.querySelectorAll("tr"))) {
-    const cells = Array.from(row.children).map((cell) => inline(cell, linkIndex));
-    rows.push(`| ${cells.join(" | ")} |`);
-  }
-  return rows.join("\n");
+  const rows = Array.from(element.querySelectorAll("tr")).map((row) =>
+    Array.from(row.children).map((cell) =>
+      inline(cell, linkIndex)
+        .replace(/\s*\n\s*/g, " ")
+        .trim(),
+    ),
+  );
+  return alignPipeTable(rows, { widthOf: (cell) => cell.length }).join("\n");
 }
 
 function block(node: Node, linkIndex: Map<string, number>, depth: number): string {

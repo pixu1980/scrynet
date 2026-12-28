@@ -250,3 +250,41 @@ describe("multiline pre code", () => {
     expect(md).not.toContain("\x07");
   });
 });
+
+describe("aligned pipe tables", () => {
+  it("aligns each column to its longest content with one-space padding", () => {
+    const md = articleToMarkdown({
+      title: "T",
+      html: `<table>
+        <tr><th>Shade</th><th>Value</th><th>ΔL</th><th>ΔC</th><th>ΔH</th></tr>
+        <tr><td>400</td><td>oklch(68% 0.18 255deg)</td><td></td><td></td><td></td></tr>
+      </table>`,
+      text: "Shade Value 400",
+      links: [],
+      images: [],
+    });
+    expect(md).toContain(
+      "| Shade | Value                  | ΔL | ΔC | ΔH |\n| 400   | oklch(68% 0.18 255deg) |    |    |    |",
+    );
+  });
+
+  it("uses independent widths per table and pads missing cells", () => {
+    const md = articleToMarkdown({
+      title: "T",
+      html: `<table>
+          <tr><th>A</th><th>Long Header</th></tr>
+          <tr><td>x</td><td>y</td></tr>
+        </table>
+        <table>
+          <tr><th>First</th><th>B</th><th>Third</th></tr>
+          <tr><td>1</td></tr>
+          <tr><td>2345</td><td>z</td></tr>
+        </table>`,
+      text: "tables",
+      links: [],
+      images: [],
+    });
+    expect(md).toContain("| A | Long Header |\n| x | y           |");
+    expect(md).toContain("| First | B | Third |\n| 1     |   |       |\n| 2345  | z |       |");
+  });
+});

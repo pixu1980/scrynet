@@ -6,7 +6,7 @@ import {
   IMAGE_ROWS,
   wrapText,
 } from "../src/render/document.js";
-import { renderLine } from "../src/render/style.js";
+import { renderLine, renderLineWithHits, visibleText } from "../src/render/style.js";
 
 describe("wrapText", () => {
   it("leaves short lines unchanged", () => {
@@ -458,5 +458,72 @@ describe("code block lines", () => {
     ]);
     expect(doc.some((line) => line.text.includes("```"))).toBe(false);
     expect(renderLine("  {{icon}}", { style: "code", links: [] })).toContain("  {{icon}}");
+  });
+});
+
+describe("document tables", () => {
+  it("aligns markdown table rows by visible cell width and keeps inline markup", () => {
+    const md = [
+      "| Name | Link |",
+      "| --- | --- |",
+      "| **ΔL** | [docs][1] |",
+      "| longer | `code` |",
+      "After",
+    ].join("\n");
+    const links = [{ index: 1, text: "docs", url: "https://ex.com/docs" }];
+    const doc = buildDocument(md, 12, []);
+    const tableLines = doc.filter((line) => line.text.includes("|"));
+    expect(tableLines.map((line) => line.text)).toEqual([
+      "| Name   | Link |",
+      "| **ΔL**     | [docs][1] |",
+      "| longer | `code` |",
+    ]);
+    expect(tableLines.every((line) => line.text.includes("---") === false)).toBe(true);
+    const visible = tableLines.map((line) => visibleText(line.text, line.style, links));
+    expect(visible).toEqual(["| Name   | Link |", "| ΔL     | docs |", "| longer | code |"]);
+    const rendered = renderLineWithHits(tableLines[1]?.text ?? "", {
+      style: "text",
+      links,
+    });
+    expect(rendered.text).toContain("\x1b[1mΔL\x1b[22m");
+    expect(rendered.text).toContain("\x1b]8;;https://ex.com/docs\x1b\\");
+  });
+
+  it("keeps independent widths for separate blocks and never wraps long table rows", () => {
+    const long = "x".repeat(40);
+    const doc = buildDocument(
+      `| A | B |\n| 1 | 2 |\n\n| Wide Header | Other |\n| ${long} | y |`,
+      20,
+      [],
+    );
+    const rows = doc.filter((line) => line.text.includes("|")).map((line) => line.text);
+    expect(rows).toEqual([
+      "| A | B |",
+      "| 1 | 2 |",
+      `| Wide Header${" ".repeat(29)} | Other |`,
+      `| ${long} | y     |`,
+    ]);
+    expect(rows[3]).toContain(long);
+  });
+
+  it("handles optional separator rows and missing cells", () => {
+    const doc = buildDocument("| Col | Second |\n| --- | :---: |\n| a |\n| bc | d |", 80, []);
+    expect(doc.map((line) => line.text)).toEqual([
+      "| Col | Second |",
+      "| a   |        |",
+      "| bc  | d      |",
+    ]);
+  });
+
+  it("renders the human shade example with aligned pipes", () => {
+    const doc = buildDocument(
+      "| Shade | Value | ΔL | ΔC | ΔH |\n| 400 | oklch(68% 0.18 255deg) | | | |",
+      80,
+      [],
+    );
+    expect(doc.map((line) => line.text)).toEqual([
+      "| Shade | Value                  | ΔL | ΔC | ΔH |",
+      "| 400   | oklch(68% 0.18 255deg) |    |    |    |",
+    ]);
   });
 });

@@ -2,6 +2,7 @@ import type { PageImage } from "../extract/readability.js";
 import { stripControlCharsPreserveLayout } from "../sanitize.js";
 import { placeholderFor } from "./images.js";
 import { applyStarRun } from "./stars.js";
+import { alignPipeTable, isPipeTableLine, splitPipeCells, visibleMarkdownWidth } from "./table.js";
 
 export type DocStyle = "heading" | "text" | "code" | "quote" | "list" | "image" | "rule" | "links";
 
@@ -476,7 +477,9 @@ export function buildDocument(
   };
 
   const expandTabs = (text: string): string => text.replace(/\t/g, "    ");
-  for (const raw of markdown.replace(/\r\n?/g, "\n").split("\n")) {
+  const markdownLines = markdown.replace(/\r\n?/g, "\n").split("\n");
+  for (let lineIndex = 0; lineIndex < markdownLines.length; lineIndex += 1) {
+    const raw = markdownLines[lineIndex] ?? "";
     if (inCode) {
       if (raw.trim().startsWith("```")) {
         inCode = false;
@@ -493,6 +496,23 @@ export function buildDocument(
     const line = raw.replace(/\s+$/, "");
     if (line.startsWith("```")) {
       inCode = true;
+      continue;
+    }
+    if (isPipeTableLine(raw)) {
+      const block: string[] = [];
+      while (lineIndex < markdownLines.length && isPipeTableLine(markdownLines[lineIndex] ?? "")) {
+        block.push(markdownLines[lineIndex] ?? "");
+        lineIndex += 1;
+      }
+      lineIndex -= 1;
+      sideState.current = null;
+      const aligned = alignPipeTable(block.map(splitPipeCells), {
+        widthOf: visibleMarkdownWidth,
+        dropSeparators: true,
+      });
+      for (const row of aligned) {
+        lines.push({ text: row, style: "text", image: null });
+      }
       continue;
     }
     if (line.trim() === "## Links") {
