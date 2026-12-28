@@ -4,7 +4,13 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { BRAND } from "../src/brand.js";
 import { runCli } from "../src/index.js";
-import { brandWordmark, MIN_SPLASH_MS, runStartupSplash, splashLines } from "../src/tui/startup.js";
+import {
+  brandWordmark,
+  MIN_SPLASH_MS,
+  runStartupSplash,
+  splashLines,
+  visibleTaskCount,
+} from "../src/tui/startup.js";
 
 function captureOutput(columns = 80, rows = 24, isTTY = true) {
   const chunks: string[] = [];
@@ -19,6 +25,9 @@ function captureOutput(columns = 80, rows = 24, isTTY = true) {
     text: () => chunks.join(""),
   };
 }
+
+const THREE_TASKS = ["Load configuration", "Restore session", "Fetch initial page"] as const;
+const ANIMATION_TICK_TOLERANCE = 200;
 
 describe("ScryNet TUI loading view", () => {
   it("picks wide, compact or micro wordmark by width with ScryNet and tagline", () => {
@@ -39,18 +48,26 @@ describe("ScryNet TUI loading view", () => {
     expect(text).toContain("[OK] Load configuration");
   });
 
-  it("renders inside the alternate screen, keeps first-paint dwell >= 800 ms and no stderr", async () => {
+  it("stagger-reveals one task at a time across a 2000 ms minimum", async () => {
     const output = captureOutput(100, 30);
-    const order: string[] = [];
+    const writes: { text: string; at: number }[] = [];
     let clock = 0;
+    const target = {
+      ...output,
+      write: (text: string) => {
+        output.chunks.push(text);
+        writes.push({ text, at: clock });
+      },
+    };
+    const order: string[] = [];
     const slept: number[] = [];
-    let firstPaintTime = -1;
+    let firstPaintAt = -1;
     await runStartupSplash({
-      output,
+      output: target,
       env: {},
       now: () => {
-        if (firstPaintTime < 0 && output.text().includes("ScryNet")) {
-          firstPaintTime = clock;
+        if (firstPaintAt < 0 && output.text().includes("ScryNet")) {
+          firstPaintAt = clock;
         }
         return clock;
       },
@@ -58,43 +75,93 @@ describe("ScryNet TUI loading view", () => {
         slept.push(ms);
         clock += ms;
       },
-      tasks: [
-        {
-          label: "Load configuration",
-          run: () => {
-            order.push("config");
-            clock += 100;
-          },
+      tasks: THREE_TASKS.map((label) => ({
+        label,
+        run: () => {
+          order.push(label);
         },
-        {
-          label: "Restore session",
-          run: () => {
-            order.push("session");
-            clock += 100;
-          },
-        },
-        {
-          label: "Fetch initial page",
-          run: () => {
-            order.push("fetch");
-            clock += 100;
-          },
-        },
-      ],
+      })),
     });
-    expect(order).toEqual(["config", "session", "fetch"]);
-    expect(slept).toEqual([MIN_SPLASH_MS - 300]);
-    expect(MIN_SPLASH_MS).toBe(1000);
+    expect(order).toEqual([...THREE_TASKS]);
+    expect(MIN_SPLASH_MS).toBe(2000);
+    expect(clock - firstPaintAt).toBeGreaterThanOrEqual(MIN_SPLASH_MS);
+    expect(slept.reduce((total, ms) => total + ms, 0)).toBeGreaterThanOrEqual(MIN_SPLASH_MS);
+    expect(slept.every((ms) => ms === 100)).toBe(true);
+
+    const frames = writes.filter((write) => write.text.startsWith("\x1b[H"));
+    expect(frames.length).toBeGreaterThan(3);
+    const visible = (frame: string) => THREE_TASKS.map((label) => frame.includes(label));
+    expect(visible(frames[0]?.text ?? "")).toEqual([true, false, false]);
+    expect(frames[0]?.text).toContain("[ ] Load configuration");
+    const secondFrame = frames.find((frame) => frame.text.includes("Restore session"));
+    const thirdFrame = frames.find((frame) => frame.text.includes("Fetch initial page"));
+    expect(secondFrame).toBeDefined();
+    expect(thirdFrame).toBeDefined();
+    expect(visible(secondFrame?.text ?? "")).toEqual([true, true, false]);
+    expect(visible(thirdFrame?.text ?? "")).toEqual([true, true, true]);
+    const interval = MIN_SPLASH_MS / THREE_TASKS.length;
+    expect((secondFrame?.at ?? 0) - firstPaintAt).toBeGreaterThanOrEqual(Math.ceil(interval));
+    expect((secondFrame?.at ?? 0) - firstPaintAt).toBeLessThan(2 * interval);
+    expect((thirdFrame?.at ?? 0) - firstPaintAt).toBeGreaterThanOrEqual(Math.ceil(2 * interval));
+    expect((thirdFrame?.at ?? 0) - firstPaintAt).toBeLessThanOrEqual(MIN_SPLASH_MS);
+
+    const finalFrame = frames[frames.length - 1]?.text ?? "";
+    expect(finalFrame).toContain("[OK] Load configuration");
+    expect(finalFrame).toContain("[OK] Restore session");
+    expect(finalFrame).toContain("[OK] Fetch initial page");
     const text = output.text();
     expect(text).toContain("\x1b[?1049h");
     expect(text).toContain("\x1b[?1049l");
-    expect(text).toContain("ScryNet");
-    expect(text).toContain("[OK] Load configuration");
-    expect(text).toContain("[OK] Restore session");
-    expect(text).toContain("[OK] Fetch initial page");
   });
 
-  it("does not sleep extra when init exceeds the dwell and animates task status", async () => {
+  it("computes staggered reveal thresholds", () => {
+    expect(visibleTaskCount(0, 3, 2000)).toBe(1);
+    expect(visibleTaskCount(666, 3, 2000)).toBe(1);
+    expect(visibleTaskCount(667, 3, 2000)).toBe(2);
+    expect(visibleTaskCount(1333, 3, 2000)).toBe(2);
+    expect(visibleTaskCount(1334, 3, 2000)).toBe(3);
+    expect(visibleTaskCount(2000, 3, 2000)).toBe(3);
+    expect(visibleTaskCount(0, 0, 2000)).toBe(0);
+  });
+
+  it("reveals a single running task spin while real init is pending", async () => {
+    const output = captureOutput();
+    const frames: string[] = [];
+    let clock = 0;
+    const target = {
+      ...output,
+      write: (text: string) => {
+        output.chunks.push(text);
+        if (text.startsWith("\x1b[H")) {
+          frames.push(text);
+        }
+      },
+    };
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await runStartupSplash({
+      output: target,
+      env: {},
+      now: () => clock,
+      sleep: async (ms: number) => {
+        clock += ms;
+        if (clock >= 300) {
+          release?.();
+        }
+      },
+      tasks: [{ label: "Fetch initial page", run: () => gate }],
+    });
+    expect(clock).toBeGreaterThanOrEqual(MIN_SPLASH_MS);
+    const spinners = ["|", "/", "-", "\\"].filter((glyph) =>
+      frames.some((frame) => frame.includes(`[${glyph}] Fetch initial page`)),
+    );
+    expect(spinners.length).toBeGreaterThanOrEqual(2);
+    expect(frames[frames.length - 1]).toContain("[OK] Fetch initial page");
+  });
+
+  it("still waits for real init slower than the 2000 ms animation", async () => {
     const output = captureOutput();
     let clock = 0;
     const slept: number[] = [];
@@ -110,25 +177,31 @@ describe("ScryNet TUI loading view", () => {
         {
           label: "Fetch initial page",
           run: async () => {
-            clock += 1200;
+            clock += 2500;
+            await Promise.resolve();
           },
         },
       ],
     });
-    expect(slept).toEqual([]);
+    expect(clock).toBeGreaterThanOrEqual(2500);
+    expect(slept.reduce((total, ms) => total + ms, 0)).toBeLessThanOrEqual(
+      ANIMATION_TICK_TOLERANCE,
+    );
     expect(output.text()).toContain("[OK] Fetch initial page");
   });
 
-  it("uses plain ASCII with no SGR color codes for NO_COLOR and TERM=dumb, still >= 800 ms", async () => {
+  it("uses plain ASCII with no SGR color codes for NO_COLOR and TERM=dumb, still >= 2000 ms", async () => {
     for (const env of [{ NO_COLOR: "1" }, { TERM: "dumb" }]) {
       const output = captureOutput(100, 30);
+      let clock = 0;
       const slept: number[] = [];
       await runStartupSplash({
         output,
         env,
-        now: () => 0,
+        now: () => clock,
         sleep: async (ms: number) => {
           slept.push(ms);
+          clock += ms;
         },
         tasks: [{ label: "Load configuration", run: () => {} }],
       });
@@ -137,7 +210,7 @@ describe("ScryNet TUI loading view", () => {
       expect(text).toContain(BRAND.marks.wide.split("\n")[0] ?? "");
       expect(text).toContain("ScryNet");
       expect(text).toContain("Judgment day for bloated browsers.");
-      expect(slept).toEqual([MIN_SPLASH_MS]);
+      expect(slept.reduce((total, ms) => total + ms, 0)).toBeGreaterThanOrEqual(MIN_SPLASH_MS);
     }
   });
 
@@ -191,6 +264,7 @@ describe("CLI TUI splash integration", () => {
     const startup = captureOutput(80, 24);
     const out: string[] = [];
     const err: string[] = [];
+    const clock = { value: 0 };
     return {
       env,
       startup,
@@ -201,8 +275,10 @@ describe("CLI TUI splash integration", () => {
         home: "/home/u",
         isTTY,
         startupOutput: startup,
-        now: () => 0,
-        sleep: async () => {},
+        now: () => clock.value,
+        sleep: async (ms: number) => {
+          clock.value += ms;
+        },
         loadPageImpl: vi.fn(async (url: string) => ({
           url,
           article: { title: "T", html: "<p>x</p>", text: "x", links: [], images: [] },
@@ -275,6 +351,32 @@ describe("centered TUI loading layout", () => {
     const top = firstNonEmpty;
     const bottom = 23 - (nonEmpty[nonEmpty.length - 1] ?? 0);
     expect(Math.abs(top - bottom)).toBeLessThanOrEqual(1);
+  });
+
+  it("keeps centered layout stable while tasks are revealed one by one", () => {
+    const revealStatuses = [
+      { label: "Load configuration", state: "ok" as const, spinner: "|" },
+      { label: "Restore session", state: "running" as const, spinner: "/" },
+      { label: "Fetch initial page", state: "pending" as const, spinner: "|" },
+    ];
+    const first = splashLines(80, 24, revealStatuses, false, 1);
+    const all = splashLines(80, 24, revealStatuses, false, 3);
+    expect(first).toHaveLength(24);
+    expect(all).toHaveLength(24);
+    const firstTop = first.findIndex((line) => line.trim().length > 0);
+    const allTop = all.findIndex((line) => line.trim().length > 0);
+    expect(firstTop).toBe(allTop);
+    expect(first[firstTop]).toBe(all[allTop]);
+    const firstText = first.join("\n");
+    const allText = all.join("\n");
+    expect(firstText).toContain("[OK] Load configuration");
+    expect(firstText).not.toContain("Restore session");
+    expect(firstText).not.toContain("Fetch initial page");
+    expect(allText).toContain("[/] Restore session");
+    expect(allText).toContain("[ ] Fetch initial page");
+    for (let index = firstTop; index < firstTop + 7; index += 1) {
+      expect(first[index]).toBe(all[index]);
+    }
   });
 
   it("handles narrow and short terminals without overflow", () => {

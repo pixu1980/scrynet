@@ -67,11 +67,13 @@ scrynet --help / --version
 - Theme-safe monochrome styling (bold/dim/italic/underline/inverse attributes,
   no hard-coded truecolor).
 - Branded TUI loading view on interactive TTY launch: alternate-screen
-  full-screen centered ScryNet wordmark by terminal width + tagline + real initializer
-  status while configuration, session restore and initial page fetch run;
-  stays visible at least 1000 ms from first paint (or until init completes if
-  slower), plain ASCII under NO_COLOR/TERM=dumb, nothing written to stderr;
-  never shown for `--export`, `--help`, `--version` or non-TTY.
+  full-screen centered ScryNet wordmark by terminal width + tagline while
+  configuration, session restore and initial page fetch run; task statuses
+  reveal one at a time across a 2000 ms animation (spinners track real running
+  state, never fake success) and the view stays visible at least 2000 ms from
+  first paint (or until init completes if slower), plain ASCII under
+  NO_COLOR/TERM=dumb, nothing written to stderr; never shown for `--export`,
+  `--help`, `--version` or non-TTY.
 
 ## TUI keys
 

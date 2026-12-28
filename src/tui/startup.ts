@@ -1,8 +1,9 @@
 import { BRAND } from "../brand.js";
 import { stripControlChars } from "../sanitize.js";
 
-export const MIN_SPLASH_MS = 1000;
+export const MIN_SPLASH_MS = 2000;
 const SPINNER = ["|", "/", "-", "\\"] as const;
+const ANIMATION_TICK_MS = 100;
 
 export interface StartupOutput {
   readonly isTTY?: boolean;
@@ -31,6 +32,19 @@ interface TaskStatus {
   readonly spinner: string;
 }
 
+interface SplashContentLine {
+  readonly text: string;
+  readonly role: "brand" | "secondary" | "muted" | "error" | "success" | "plain";
+}
+
+const ROLE_CODES: Record<Exclude<SplashContentLine["role"], "plain">, string> = {
+  brand: "92",
+  secondary: "37",
+  muted: "2",
+  error: "91",
+  success: "92",
+};
+
 export function brandWordmark(columns: number): string {
   if (columns >= 52) {
     return BRAND.marks.wide;
@@ -49,18 +63,17 @@ function paint(value: string, code: string, color: boolean): string {
   return color ? `\x1b[${code}m${value}\x1b[0m` : value;
 }
 
-interface SplashContentLine {
-  readonly text: string;
-  readonly role: "brand" | "secondary" | "muted" | "error" | "success" | "plain";
+/** Number of tasks revealed at a given elapsed time (first visible at t=0). */
+export function visibleTaskCount(elapsedMs: number, total: number, minVisibleMs: number): number {
+  if (total <= 0) {
+    return 0;
+  }
+  if (minVisibleMs <= 0 || elapsedMs <= 0) {
+    return 1;
+  }
+  const interval = minVisibleMs / total;
+  return Math.max(1, Math.min(total, 1 + Math.floor(elapsedMs / interval)));
 }
-
-const ROLE_CODES: Record<Exclude<SplashContentLine["role"], "plain">, string> = {
-  brand: "92",
-  secondary: "37",
-  muted: "2",
-  error: "91",
-  success: "92",
-};
 
 function taskLine(status: TaskStatus): SplashContentLine {
   const label = stripControlChars(status.label);
@@ -82,17 +95,21 @@ export function splashLines(
   rows: number,
   statuses: readonly TaskStatus[],
   color: boolean,
+  revealedCount: number = statuses.length,
 ): string[] {
   const cols = Math.max(1, Math.floor(columns));
   const rowCount = Math.max(1, Math.floor(rows));
   const mark = brandWordmark(cols);
   const logoLines = mark.split("\n");
+  const revealed = Math.max(0, Math.min(statuses.length, revealedCount));
   const content: SplashContentLine[] = [
     ...logoLines.map((text) => ({ text, role: "brand" as const })),
     { text: BRAND.name, role: "brand" },
     { text: BRAND.tagline, role: "secondary" },
     { text: "", role: "plain" },
-    ...statuses.map(taskLine),
+    ...statuses.map((status, index) =>
+      index < revealed ? taskLine(status) : { text: "", role: "plain" as const },
+    ),
   ];
   const taskWidths = statuses.map((status) => 7 + stripControlChars(status.label).length);
   const blockWidth = Math.max(
@@ -126,11 +143,10 @@ function defaultSleep(ms: number): Promise<void> {
 }
 
 /**
- * Full-screen ScryNet loading view inside the alternate screen. Runs real
- * initializers, keeps the view visible at least minVisibleMs (default 800 ms)
- * counted from the first full-screen paint, and writes nothing to stderr.
- * NO_COLOR / TERM=dumb use plain ASCII without SGR color codes. Non-TTY
- * outputs get a plain, escape-free stream (and runCli never calls this path).
+ * Full-screen centered ScryNet loading view inside the alternate screen.
+ * Tasks run for real while the task list is revealed one item at a time
+ * across minVisibleMs (default 2000 ms) from the first full-screen paint.
+ * NO_COLOR / TERM=dumb use plain ASCII; nothing is written to stderr.
  */
 export async function runStartupSplash(options: StartupOptions): Promise<unknown[]> {
   const output = options.output ?? process.stdout;
@@ -147,91 +163,97 @@ export async function runStartupSplash(options: StartupOptions): Promise<unknown
     state: "pending",
     spinner: SPINNER[0] ?? "|",
   }));
-  let spinnerIndex = 0;
-  let firstPaintAt: number | null = null;
-
-  const render = () => {
-    if (!tty) {
-      return;
-    }
-    const lines = splashLines(columns, rows, statuses, color);
-    output.write(`\x1b[H${lines.join("\r\n")}`);
-    if (firstPaintAt === null) {
-      firstPaintAt = now();
-    }
-  };
-  const paintPlain = (text: string) => {
-    output.write(text);
-  };
-
-  if (tty) {
-    output.write("\x1b[?1049h\x1b[?25l\x1b[2J");
-  }
   const results: unknown[] = [];
   let failed = false;
   let failure: unknown = null;
-  for (let index = 0; index < options.tasks.length; index += 1) {
-    const task = options.tasks[index];
-    const status = statuses[index];
-    if (task === undefined || status === undefined) {
-      continue;
+
+  const paintFrame = (elapsed: number) => {
+    if (!tty) {
+      return;
     }
-    statuses[index] = { ...status, state: "running", spinner: SPINNER[spinnerIndex++] ?? "|" };
-    if (tty) {
-      render();
-    } else {
-      paintPlain(`[..] ${stripControlChars(task.label)}\n`);
+    const revealed = failed ? statuses.length : visibleTaskCount(elapsed, statuses.length, minMs);
+    const lines = splashLines(columns, rows, statuses, color, revealed);
+    output.write(`\x1b[H${lines.join("\r\n")}`);
+  };
+  const updateSpinners = (elapsed: number) => {
+    const spinner = SPINNER[Math.floor(elapsed / ANIMATION_TICK_MS) % SPINNER.length] ?? "|";
+    for (let index = 0; index < statuses.length; index += 1) {
+      const status = statuses[index];
+      if (status?.state === "running") {
+        statuses[index] = { ...status, spinner };
+      }
     }
-    let spinnerTimer: ReturnType<typeof setInterval> | undefined;
-    if (tty) {
-      spinnerTimer = setInterval(() => {
-        const current = statuses[index];
-        if (current?.state === "running") {
-          statuses[index] = {
-            ...current,
-            spinner: SPINNER[spinnerIndex++ % SPINNER.length] ?? "|",
-          };
-          render();
-        }
-      }, 100);
+  };
+
+  const runTasks = async (): Promise<void> => {
+    for (let index = 0; index < options.tasks.length; index += 1) {
+      const task = options.tasks[index];
+      const status = statuses[index];
+      if (task === undefined || status === undefined) {
+        continue;
+      }
+      statuses[index] = { ...status, state: "running", spinner: SPINNER[0] ?? "|" };
+      try {
+        const result = await task.run();
+        results.push(result);
+        statuses[index] = { ...(statuses[index] ?? status), state: "ok" };
+      } catch (error) {
+        statuses[index] = { ...(statuses[index] ?? status), state: "fail" };
+        failed = true;
+        failure = error;
+        return;
+      }
     }
-    try {
-      const result = await task.run();
-      results.push(result);
-      if (spinnerTimer !== undefined) {
-        clearInterval(spinnerTimer);
+  };
+
+  if (!tty) {
+    for (const task of options.tasks) {
+      output.write(`[..] ${stripControlChars(task.label)}\n`);
+      try {
+        const result = await task.run();
+        results.push(result);
+        output.write(`[OK] ${stripControlChars(task.label)}\n`);
+      } catch (error) {
+        output.write(`[FAIL] ${stripControlChars(task.label)}\n`);
+        throw error;
       }
-      statuses[index] = { ...(statuses[index] ?? status), state: "ok" };
-      if (tty) {
-        render();
-      } else {
-        paintPlain(`[OK] ${stripControlChars(task.label)}\n`);
-      }
-    } catch (error) {
-      if (spinnerTimer !== undefined) {
-        clearInterval(spinnerTimer);
-      }
-      statuses[index] = { ...(statuses[index] ?? status), state: "fail" };
-      failed = true;
-      failure = error;
-      if (tty) {
-        render();
-      } else {
-        paintPlain(`[FAIL] ${stripControlChars(task.label)}\n`);
-      }
+    }
+    await sleep(minMs);
+    return results;
+  }
+
+  output.write("\x1b[?1049h\x1b[?25l\x1b[2J");
+  paintFrame(0);
+  const firstPaintAt = now();
+  const runner = runTasks();
+  let exited = false;
+  while (!exited) {
+    const elapsed = now() - firstPaintAt;
+    const allDone = statuses.every((status) => status.state === "ok" || status.state === "fail");
+    if (failed) {
+      updateSpinners(elapsed);
+      paintFrame(elapsed);
+      break;
+    }
+    if (allDone && elapsed >= minMs) {
+      updateSpinners(elapsed);
+      paintFrame(elapsed);
+      exited = true;
+      break;
+    }
+    await sleep(ANIMATION_TICK_MS);
+    const tickElapsed = now() - firstPaintAt;
+    updateSpinners(tickElapsed);
+    paintFrame(tickElapsed);
+    if (failed) {
+      break;
+    }
+    if (statuses.every((status) => status.state === "ok") && tickElapsed >= minMs) {
       break;
     }
   }
-  const startedAt = firstPaintAt ?? now();
-  if (!failed) {
-    const elapsed = now() - startedAt;
-    if (elapsed < minMs) {
-      await sleep(minMs - elapsed);
-    }
-  }
-  if (tty) {
-    output.write("\x1b[?25h\x1b[?1049l");
-  }
+  await runner;
+  output.write("\x1b[?25h\x1b[?1049l");
   if (failed) {
     throw failure instanceof Error ? failure : new Error(String(failure));
   }

@@ -5,6 +5,8 @@ import { describe, expect, it, vi } from "vitest";
 import { parseCliArgs, runCli } from "../src/index.js";
 import { saveSession } from "../src/state/state.js";
 
+const startupClock = { value: 0 };
+
 function article() {
   return {
     title: "Test Page",
@@ -123,8 +125,10 @@ describe("runCli", () => {
       home: "/home/u",
       isTTY: true,
       startupOutput: { isTTY: true, columns: 80, write: () => {} },
-      now: () => 0,
-      sleep: async () => {},
+      now: () => startupClock.value,
+      sleep: async (ms: number) => {
+        startupClock.value += ms;
+      },
       loadPageImpl: async (url) => {
         seen.push(url);
         return { url, article: article(), usedHeadless: false };
@@ -145,8 +149,10 @@ describe("runCli", () => {
       home: "/home/u",
       isTTY: true,
       startupOutput: { isTTY: true, columns: 80, write: () => {} },
-      now: () => 0,
-      sleep: async () => {},
+      now: () => startupClock.value,
+      sleep: async (ms: number) => {
+        startupClock.value += ms;
+      },
       loadPageImpl: async (url) => ({ url, article: article(), usedHeadless: false }),
       runTerminalImpl: async (app) => {
         mode = app.mode;
@@ -193,8 +199,10 @@ describe("runCli session restore", () => {
       home: "/home/u",
       isTTY: true,
       startupOutput: { isTTY: true, columns: 80, write: () => {} },
-      now: () => 0,
-      sleep: async () => {},
+      now: () => startupClock.value,
+      sleep: async (ms: number) => {
+        startupClock.value += ms;
+      },
       loadPageImpl: async (url) => {
         loaded.push(url);
         return { url, article: article(), usedHeadless: false };
