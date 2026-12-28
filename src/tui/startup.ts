@@ -1,7 +1,7 @@
 import { BRAND } from "../brand.js";
 import { stripControlChars } from "../sanitize.js";
 
-export const MIN_SPLASH_MS = 800;
+export const MIN_SPLASH_MS = 1000;
 const SPINNER = ["|", "/", "-", "\\"] as const;
 
 export interface StartupOutput {
@@ -49,46 +49,72 @@ function paint(value: string, code: string, color: boolean): string {
   return color ? `\x1b[${code}m${value}\x1b[0m` : value;
 }
 
-/** Full-screen rows for the TUI loading view (plain text when color=false). */
+interface SplashContentLine {
+  readonly text: string;
+  readonly role: "brand" | "secondary" | "muted" | "error" | "success" | "plain";
+}
+
+const ROLE_CODES: Record<Exclude<SplashContentLine["role"], "plain">, string> = {
+  brand: "92",
+  secondary: "37",
+  muted: "2",
+  error: "91",
+  success: "92",
+};
+
+function taskLine(status: TaskStatus): SplashContentLine {
+  const label = stripControlChars(status.label);
+  if (status.state === "ok") {
+    return { text: `[OK] ${label}`, role: "success" };
+  }
+  if (status.state === "fail") {
+    return { text: `[FAIL] ${label}`, role: "error" };
+  }
+  if (status.state === "running") {
+    return { text: `[${status.spinner}] ${label}`, role: "muted" };
+  }
+  return { text: `[ ] ${label}`, role: "plain" };
+}
+
+/** Full-screen rows for the centered TUI loading view (plain when color=false). */
 export function splashLines(
   columns: number,
   rows: number,
   statuses: readonly TaskStatus[],
   color: boolean,
 ): string[] {
-  const mark = brandWordmark(columns);
-  const logoLines = mark.split("\n").map((line) => paint(line, "92", color));
-  const head = [
-    ...logoLines,
-    paint(BRAND.name, "92", color),
-    paint(BRAND.tagline, "37", color),
-    "",
+  const cols = Math.max(1, Math.floor(columns));
+  const rowCount = Math.max(1, Math.floor(rows));
+  const mark = brandWordmark(cols);
+  const logoLines = mark.split("\n");
+  const content: SplashContentLine[] = [
+    ...logoLines.map((text) => ({ text, role: "brand" as const })),
+    { text: BRAND.name, role: "brand" },
+    { text: BRAND.tagline, role: "secondary" },
+    { text: "", role: "plain" },
+    ...statuses.map(taskLine),
   ];
-  const spinner = statuses.find((status) => status.state === "running");
-  const taskLines = statuses.map((status) => {
-    const label = stripControlChars(status.label);
-    if (status.state === "ok") {
-      return `  ${paint(`[OK] ${label}`, "92", color)}`;
-    }
-    if (status.state === "fail") {
-      return `  ${paint(`[FAIL] ${label}`, "91", color)}`;
-    }
-    if (status.state === "running") {
-      return `  ${paint(`[${status.spinner}] ${label}`, "2", color)}`;
-    }
-    return `  [ ] ${label}`;
-  });
-  const content = [...head, ...taskLines];
-  if (spinner !== undefined) {
-    content.push("", `  ${paint("Loading...", "37", color)}`);
-  }
-  const top = Math.max(0, Math.floor((rows - content.length) / 2));
-  const frame = Array.from({ length: rows }, () => "");
+  const taskWidths = statuses.map((status) => 7 + stripControlChars(status.label).length);
+  const blockWidth = Math.max(
+    0,
+    ...logoLines.map((line) => line.length),
+    BRAND.name.length,
+    BRAND.tagline.length,
+    ...taskWidths,
+  );
+  const left = blockWidth < cols ? Math.floor((cols - blockWidth) / 2) : 0;
+  const top = content.length < rowCount ? Math.floor((rowCount - content.length) / 2) : 0;
+  const frame = Array.from({ length: rowCount }, () => "");
   content.forEach((line, index) => {
     const target = top + index;
-    if (target >= 0 && target < rows) {
-      frame[target] = line;
+    if (target >= rowCount) {
+      return;
     }
+    const available = Math.max(0, cols - left);
+    const clipped = line.text.length > available ? line.text.slice(0, available) : line.text;
+    const padded = `${" ".repeat(left)}${clipped}`;
+    frame[target] =
+      color && line.role !== "plain" ? paint(padded, ROLE_CODES[line.role], true) : padded;
   });
   return frame;
 }

@@ -37,7 +37,7 @@ Reference: [README](../../README.md)
 ### WS2 - Brandkit integration
 
 - [x] **WS2-T1** Import brand artifacts into `brand/` (`wide/compact/micro/sigil/tagline.txt`, `tokens.json`, `BRAND.md`, attribution README) and `site/assets/`; brand logo/sigil/tagline in README, help overlay, terminal title, site.
-- [x] **WS2-T2** Interactive TUI loading view (alternate screen: wordmark by width + tagline + real init task status, >=800 ms from first paint, plain under NO_COLOR/TERM=dumb, no stderr output, none for export/help/version/non-TTY); TUI stays monochrome theme-safe (no truecolor runtime changes).
+- [x] **WS2-T2** Interactive TUI loading view (alternate screen: wordmark by width + tagline + real init task status, >=1000 ms from first paint, plain under NO_COLOR/TERM=dumb, no stderr output, none for export/help/version/non-TTY); TUI stays monochrome theme-safe (no truecolor runtime changes).
 - [x] **WS2-T3** License MIT (2026 Emiliano Pisu); brandkit original work recorded; npm/trademark availability flagged unverified.
 
 ### WS3 - GitHub Pages static site
@@ -69,7 +69,7 @@ Reference: [README](../../README.md)
 
 1. Legacy dirs: **no auto-migration**; manual mv documented.
 2. Palette: **keep monochrome theme-safe attributes**; no truecolor runtime changes.
-3. Brandkit: assets imported; **interactive TUI loading view added** (alternate screen, wordmark by width + tagline + real init task status, >=800 ms from first paint, plain ASCII under NO_COLOR/TERM=dumb, nothing on stderr, none for export/help/version/non-TTY); no other animation changes.
+3. Brandkit: assets imported; **interactive TUI loading view added** (alternate screen, wordmark by width + tagline + real init task status, >=1000 ms from first paint, plain ASCII under NO_COLOR/TERM=dumb, nothing on stderr, none for export/help/version/non-TTY); no other animation changes.
 4. Pages: **static site via Actions artifact**, existing Pages workflow build, no custom domain.
 5. Homebrew: **release tarball + production node_modules**, formula in this repo, tap `pixu1980/scrynet`.
 6. Formula bump: **same-repo commit from release workflow** with GITHUB_TOKEN.

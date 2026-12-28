@@ -32,7 +32,8 @@ describe("ScryNet TUI loading view", () => {
       false,
     );
     const text = lines.join("\n");
-    expect(text).toContain(BRAND.marks.wide);
+    const logoFirst = BRAND.marks.wide.split("\n")[0] ?? "";
+    expect(text).toContain(logoFirst);
     expect(text).toContain("ScryNet");
     expect(text).toContain("Judgment day for bloated browsers.");
     expect(text).toContain("[OK] Load configuration");
@@ -83,7 +84,7 @@ describe("ScryNet TUI loading view", () => {
     });
     expect(order).toEqual(["config", "session", "fetch"]);
     expect(slept).toEqual([MIN_SPLASH_MS - 300]);
-    expect(MIN_SPLASH_MS).toBeGreaterThanOrEqual(800);
+    expect(MIN_SPLASH_MS).toBe(1000);
     const text = output.text();
     expect(text).toContain("\x1b[?1049h");
     expect(text).toContain("\x1b[?1049l");
@@ -109,7 +110,7 @@ describe("ScryNet TUI loading view", () => {
         {
           label: "Fetch initial page",
           run: async () => {
-            clock += 900;
+            clock += 1200;
           },
         },
       ],
@@ -133,7 +134,8 @@ describe("ScryNet TUI loading view", () => {
       });
       const text = output.text().replaceAll("\r\n", "\n");
       expect(output.text().replaceAll("\x1b", "")).not.toMatch(/\[[0-9;]*m/);
-      expect(text).toContain(BRAND.marks.wide);
+      expect(text).toContain(BRAND.marks.wide.split("\n")[0] ?? "");
+      expect(text).toContain("ScryNet");
       expect(text).toContain("Judgment day for bloated browsers.");
       expect(slept).toEqual([MIN_SPLASH_MS]);
     }
@@ -247,5 +249,40 @@ describe("CLI TUI splash integration", () => {
     const nonTTY = baseDeps(false);
     expect(await runCli(["https://ex.com/a"], nonTTY.deps)).toBe(1);
     expect(nonTTY.startup.chunks).toEqual([]);
+  });
+});
+
+describe("centered TUI loading layout", () => {
+  const statuses = [{ label: "Load configuration", state: "ok" as const, spinner: "|" }];
+
+  it("centers the block horizontally and vertically at 80x24", () => {
+    const lines = splashLines(80, 24, statuses, false);
+    expect(lines).toHaveLength(24);
+    const firstNonEmpty = lines.findIndex((line) => line.trim().length > 0);
+    expect(firstNonEmpty).toBeGreaterThan(0);
+    const logoFirst = BRAND.marks.wide.split("\n")[0] ?? "";
+    const blockWidth = Math.max(
+      ...BRAND.marks.wide.split("\n").map((line) => line.length),
+      BRAND.name.length,
+      BRAND.tagline.length,
+      7 + (statuses[0]?.label.length ?? 0),
+    );
+    const left = Math.floor((80 - blockWidth) / 2);
+    expect(lines[firstNonEmpty]).toBe(`${" ".repeat(left)}${logoFirst}`);
+    const nonEmpty = lines
+      .map((line, index) => (line.trim().length > 0 ? index : -1))
+      .filter((i) => i >= 0);
+    const top = firstNonEmpty;
+    const bottom = 23 - (nonEmpty[nonEmpty.length - 1] ?? 0);
+    expect(Math.abs(top - bottom)).toBeLessThanOrEqual(1);
+  });
+
+  it("handles narrow and short terminals without overflow", () => {
+    const lines = splashLines(20, 4, statuses, false);
+    expect(lines).toHaveLength(4);
+    for (const line of lines) {
+      expect(line.length).toBeLessThanOrEqual(20);
+    }
+    expect(lines.join("\n")).toContain("SCRYNET");
   });
 });
