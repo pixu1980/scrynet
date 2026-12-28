@@ -623,3 +623,40 @@ describe("content normalization in buildDocument", () => {
     expect(links).toHaveLength(2);
   });
 });
+
+describe("ilfattoquotidiano normalization in buildDocument", () => {
+  it("removes CTAs/counters and repeated authors while preserving compact cards and lists", () => {
+    const markdown = [
+      "### [Card uno][1]",
+      "",
+      "Excerpt distinto del primo articolo con parole sufficienti.",
+      "",
+      "[Leggi articolo][2]",
+      "",
+      "[di Mario Rossi][3] [(0)][4]",
+      "",
+      "### [Card due][5]",
+      "",
+      "Excerpt distinto del secondo articolo con parole sufficienti.",
+      "",
+      "[Leggi articolo][6]",
+      "",
+      "[di Mario Rossi][3] [(2)][7]",
+      "",
+      "- [di Anna Bianchi][8]",
+      "- [di Anna Bianchi][8]",
+    ].join("\n");
+    const doc = buildDocument(markdown, 100, []);
+    const text = doc.map((line) => line.text).join("\n");
+    expect(text).not.toContain("Leggi articolo");
+    expect(text).not.toContain("(0)");
+    expect((text.match(/di Mario Rossi/g) ?? []).length).toBe(1);
+    expect(text).toContain(
+      "- [Card uno][1] — Excerpt distinto del primo articolo con parole sufficienti.",
+    );
+    expect(text).toContain(
+      "- [Card due][5] — Excerpt distinto del secondo articolo con parole sufficienti.",
+    );
+    expect(text).toContain("- [di Anna Bianchi][8]");
+  });
+});

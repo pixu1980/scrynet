@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ExtractedPage } from "../src/extract/readability.js";
 import { articleToMarkdown } from "../src/render/markdown.js";
+import { normalizeMarkdown } from "../src/render/normalize.js";
 
 const PAGE: ExtractedPage = {
   title: "Test Page",
@@ -340,5 +341,62 @@ describe("normalization in articleToMarkdown", () => {
     expect(md).toContain("[Read][2]");
     expect(md).toContain("[1] https://ex.com/one");
     expect(md).toContain("[2] https://ex.com/two");
+  });
+});
+
+describe("ilfattoquotidiano card and author normalization", () => {
+  it("produces compact card lists, unique authors and removes CTA/counters", () => {
+    const html = `<h1>Il Fatto</h1>
+      <article><h3><a href="https://ex.com/c1">Card uno</a></h3>
+        <p>Excerpt distinto del primo articolo con parole sufficienti.</p>
+        <a href="https://ex.com/c1">Leggi articolo</a>
+        <div><a href="https://ex.com/autori/mario">di Mario Rossi</a> <a href="https://ex.com/c1#comments">(0)</a></div>
+      </article>
+      <article><h3><a href="https://ex.com/c2">Card due</a></h3>
+        <p>Excerpt distinto del secondo articolo con parole sufficienti.</p>
+        <a href="https://ex.com/c2">Leggi articolo</a>
+        <div><a href="https://ex.com/autori/mario">di Mario Rossi</a> <a href="https://ex.com/c2#comments">(5)</a></div>
+      </article>
+      <div><img src="https://ex.com/autori/mario.jpg" alt="Mario Rossi"><a href="https://ex.com/autori/mario">di Mario Rossi</a>
+        <p>Giornalista</p><a href="https://ex.com/autori/mario#c">(0)</a></div>
+      <ul>
+        <li><a href="https://ex.com/autori/anna">di Anna Bianchi</a></li>
+        <li><a href="https://ex.com/autori/anna">di Anna Bianchi</a></li>
+        <li><a href="https://ex.com/autori/carlo">di Carlo Verdi</a></li>
+      </ul>`;
+    const links = [
+      { index: 1, text: "Card uno", url: "https://ex.com/c1" },
+      { index: 2, text: "Card due", url: "https://ex.com/c2" },
+      { index: 3, text: "di Mario Rossi", url: "https://ex.com/autori/mario" },
+      { index: 4, text: "di Anna Bianchi", url: "https://ex.com/autori/anna" },
+      { index: 5, text: "di Carlo Verdi", url: "https://ex.com/autori/carlo" },
+      { index: 6, text: "(0)", url: "https://ex.com/c1#comments" },
+      { index: 7, text: "(5)", url: "https://ex.com/c2#comments" },
+      { index: 8, text: "Leggi articolo", url: "https://ex.com/c1" },
+      { index: 9, text: "Leggi articolo", url: "https://ex.com/c2" },
+      { index: 10, text: "(0)", url: "https://ex.com/autori/mario#c" },
+    ];
+    const md = articleToMarkdown({
+      title: "Il Fatto",
+      html,
+      text: "card",
+      links,
+      images: [],
+    });
+    expect(md).not.toContain("Leggi articolo");
+    expect(md).not.toContain("(0)");
+    expect(md).toContain(
+      "- [Card uno][8] — Excerpt distinto del primo articolo con parole sufficienti.",
+    );
+    expect(md).toContain(
+      "- [Card due][9] — Excerpt distinto del secondo articolo con parole sufficienti.",
+    );
+    expect((md.match(/di Mario Rossi/g) ?? []).length).toBe(1);
+    expect((md.match(/Giornalista/g) ?? []).length).toBe(1);
+    expect(md).toContain("(5)");
+    expect((md.match(/di Anna Bianchi/g) ?? []).length).toBe(1);
+    expect((md.match(/di Carlo Verdi/g) ?? []).length).toBe(1);
+    expect(md).toContain("- [di Anna Bianchi][4]\n- [di Carlo Verdi][5]");
+    expect(normalizeMarkdown(md)).toBe(md);
   });
 });
