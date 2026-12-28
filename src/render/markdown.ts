@@ -206,14 +206,27 @@ function listBlock(element: Element, linkIndex: Map<string, number>, depth: numb
 }
 
 function tableBlock(element: Element, linkIndex: Map<string, number>): string {
-  const rows = Array.from(element.querySelectorAll("tr")).map((row) =>
+  const rowElements = Array.from(element.querySelectorAll("tr"));
+  const rows = rowElements.map((row) =>
     Array.from(row.children).map((cell) =>
       inline(cell, linkIndex)
         .replace(/\s*\n\s*/g, " ")
         .trim(),
     ),
   );
-  return alignPipeTable(rows, { widthOf: (cell) => cell.length }).join("\n");
+  const aligned = alignPipeTable(rows, { widthOf: (cell) => cell.length });
+  const headerIndex = rowElements.findIndex(
+    (row) =>
+      row.closest("thead") !== null ||
+      row.querySelector("th") !== null ||
+      Array.from(row.children).some((cell) => cell.tagName.toUpperCase() === "TH"),
+  );
+  if (headerIndex < 0 || aligned[headerIndex] === undefined) {
+    return aligned.join("\n");
+  }
+  const output = [...aligned];
+  output.splice(headerIndex + 1, 0, "-".repeat((aligned[headerIndex] ?? "").length));
+  return output.join("\n");
 }
 
 function block(node: Node, linkIndex: Map<string, number>, depth: number): string {

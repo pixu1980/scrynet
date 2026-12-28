@@ -33,6 +33,12 @@ export function isPipeTableLine(line: string): boolean {
   return trimmed.length >= 3 && trimmed.startsWith("|") && trimmed.endsWith("|");
 }
 
+/** True for a plain dashed table divider line (no pipes or extra characters). */
+export function isTableDividerLine(line: string): boolean {
+  const trimmed = line.trim();
+  return trimmed.length >= 3 && /^-+$/.test(trimmed);
+}
+
 /** True when every cell is a Markdown header separator (`---`, `:---:`, etc.). */
 export function isTableSeparatorRow(cells: readonly string[]): boolean {
   if (cells.length === 0) {
@@ -100,22 +106,23 @@ export interface AlignTableOptions {
   readonly dropSeparators?: boolean;
 }
 
-/** Align rows as `| cell | cell |` with per-column widths and one-space padding. */
-export function alignPipeTable(
+export interface AlignedTableLine {
+  readonly text: string;
+  readonly divider: boolean;
+}
+
+function formatAlignedRows(
   rows: readonly (readonly string[])[],
-  options: AlignTableOptions = {},
+  widthOf: (cell: string) => number,
 ): string[] {
-  const widthOf = options.widthOf ?? ((cell) => cell.length);
-  const source =
-    options.dropSeparators === true ? rows.filter((row) => !isTableSeparatorRow(row)) : rows;
-  if (source.length === 0) {
+  if (rows.length === 0) {
     return [];
   }
-  const columnCount = source.reduce((max, row) => Math.max(max, row.length), 0);
+  const columnCount = rows.reduce((max, row) => Math.max(max, row.length), 0);
   if (columnCount === 0) {
     return [];
   }
-  const normalized = source.map((row) =>
+  const normalized = rows.map((row) =>
     Array.from({ length: columnCount }, (_, index) => row[index] ?? ""),
   );
   const widths = Array.from({ length: columnCount }, (_, index) =>
@@ -128,4 +135,76 @@ export function alignPipeTable(
     });
     return `| ${cells.join(" | ")} |`;
   });
+}
+
+/** Align rows as `| cell | cell |` with per-column widths and one-space padding. */
+export function alignPipeTable(
+  rows: readonly (readonly string[])[],
+  options: AlignTableOptions = {},
+): string[] {
+  const widthOf = options.widthOf ?? ((cell) => cell.length);
+  const source =
+    options.dropSeparators === true ? rows.filter((row) => !isTableSeparatorRow(row)) : rows;
+  return formatAlignedRows(source, widthOf);
+}
+
+/**
+ * Normalize a markdown table block (pipe rows plus optional dashed dividers
+ * or pipe separator rows). Divider lengths follow the visible width of the
+ * formatted header row.
+ */
+export function alignTableBlock(
+  lines: readonly string[],
+  options: AlignTableOptions = {},
+): AlignedTableLine[] {
+  const widthOf = options.widthOf ?? ((cell) => cell.length);
+  const entries: Array<
+    { readonly kind: "row"; readonly cells: readonly string[] } | { readonly kind: "divider" }
+  > = [];
+  for (const line of lines) {
+    if (isTableDividerLine(line)) {
+      entries.push({ kind: "divider" });
+      continue;
+    }
+    if (!isPipeTableLine(line)) {
+      continue;
+    }
+    const cells = splitPipeCells(line);
+    if (isTableSeparatorRow(cells)) {
+      entries.push({ kind: "divider" });
+      continue;
+    }
+    entries.push({ kind: "row", cells });
+  }
+  const dataRows = entries
+    .filter(
+      (entry): entry is { readonly kind: "row"; readonly cells: readonly string[] } =>
+        entry.kind === "row",
+    )
+    .map((entry) => entry.cells);
+  const formatted = formatAlignedRows(dataRows, widthOf);
+  if (formatted.length === 0) {
+    return [];
+  }
+  const output: AlignedTableLine[] = [];
+  let rowIndex = 0;
+  for (const entry of entries) {
+    if (entry.kind === "row") {
+      const text = formatted[rowIndex] ?? "";
+      rowIndex += 1;
+      if (text.length > 0) {
+        output.push({ text, divider: false });
+      }
+      continue;
+    }
+    const previous = output[output.length - 1];
+    if (previous === undefined || previous.divider) {
+      continue;
+    }
+    output.push({
+      text: "-".repeat(visibleMarkdownWidth(previous.text)),
+      divider: true,
+    });
+  }
+  return output;
 }

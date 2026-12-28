@@ -264,7 +264,7 @@ describe("aligned pipe tables", () => {
       images: [],
     });
     expect(md).toContain(
-      "| Shade | Value                  | ΔL | ΔC | ΔH |\n| 400   | oklch(68% 0.18 255deg) |    |    |    |",
+      `| Shade | Value                  | ΔL | ΔC | ΔH |\n${"-".repeat(49)}\n| 400   | oklch(68% 0.18 255deg) |    |    |    |`,
     );
   });
 
@@ -284,7 +284,35 @@ describe("aligned pipe tables", () => {
       links: [],
       images: [],
     });
-    expect(md).toContain("| A | Long Header |\n| x | y           |");
-    expect(md).toContain("| First | B | Third |\n| 1     |   |       |\n| 2345  | z |       |");
+    expect(md).toContain(`| A | Long Header |\n${"-".repeat(19)}\n| x | y           |`);
+    expect(md).toContain(
+      `| First | B | Third |\n${"-".repeat(21)}\n| 1     |   |       |\n| 2345  | z |       |`,
+    );
+  });
+
+  it("adds no dashed divider for tables without th or thead", () => {
+    const md = articleToMarkdown({
+      title: "T",
+      html: `<table>
+        <tr><td>plain</td><td>x</td></tr>
+        <tr><td>y</td><td>longer</td></tr>
+      </table>`,
+      text: "plain y",
+      links: [],
+      images: [],
+    });
+    expect(md).toContain("| plain | x      |\n| y     | longer |");
+    expect(md.split("\n").some((line) => /^-+$/.test(line))).toBe(false);
+  });
+
+  it("treats thead rows as headers too", () => {
+    const md = articleToMarkdown({
+      title: "T",
+      html: "<table><thead><tr><td>Head</td><td>Two</td></tr></thead><tbody><tr><td>a</td><td>b</td></tr></tbody></table>",
+      text: "Head Two",
+      links: [],
+      images: [],
+    });
+    expect(md).toContain(`| Head | Two |\n${"-".repeat(14)}\n| a    | b   |`);
   });
 });

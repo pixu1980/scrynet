@@ -2,7 +2,12 @@ import type { PageImage } from "../extract/readability.js";
 import { stripControlCharsPreserveLayout } from "../sanitize.js";
 import { placeholderFor } from "./images.js";
 import { applyStarRun } from "./stars.js";
-import { alignPipeTable, isPipeTableLine, splitPipeCells, visibleMarkdownWidth } from "./table.js";
+import {
+  alignTableBlock,
+  isPipeTableLine,
+  isTableDividerLine,
+  visibleMarkdownWidth,
+} from "./table.js";
 
 export type DocStyle = "heading" | "text" | "code" | "quote" | "list" | "image" | "rule" | "links";
 
@@ -500,18 +505,20 @@ export function buildDocument(
     }
     if (isPipeTableLine(raw)) {
       const block: string[] = [];
-      while (lineIndex < markdownLines.length && isPipeTableLine(markdownLines[lineIndex] ?? "")) {
-        block.push(markdownLines[lineIndex] ?? "");
-        lineIndex += 1;
+      while (lineIndex < markdownLines.length) {
+        const candidate = markdownLines[lineIndex] ?? "";
+        if (isPipeTableLine(candidate) || (block.length > 0 && isTableDividerLine(candidate))) {
+          block.push(candidate);
+          lineIndex += 1;
+          continue;
+        }
+        break;
       }
       lineIndex -= 1;
       sideState.current = null;
-      const aligned = alignPipeTable(block.map(splitPipeCells), {
-        widthOf: visibleMarkdownWidth,
-        dropSeparators: true,
-      });
+      const aligned = alignTableBlock(block, { widthOf: visibleMarkdownWidth });
       for (const row of aligned) {
-        lines.push({ text: row, style: "text", image: null });
+        lines.push({ text: row.text, style: "text", image: null });
       }
       continue;
     }

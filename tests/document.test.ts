@@ -472,19 +472,25 @@ describe("document tables", () => {
     ].join("\n");
     const links = [{ index: 1, text: "docs", url: "https://ex.com/docs" }];
     const doc = buildDocument(md, 12, []);
-    const tableLines = doc.filter((line) => line.text.includes("|"));
+    const tableLines = doc.filter((line) => line.text.includes("|") || /^-+$/.test(line.text));
     expect(tableLines.map((line) => line.text)).toEqual([
       "| Name   | Link |",
+      "-".repeat(17),
       "| **ΔL**     | [docs][1] |",
       "| longer | `code` |",
     ]);
-    expect(tableLines.every((line) => line.text.includes("---") === false)).toBe(true);
+    expect(tableLines.some((line) => line.text.includes("| ---"))).toBe(false);
     const visible = tableLines.map((line) => visibleText(line.text, line.style, links));
-    expect(visible).toEqual(["| Name   | Link |", "| ΔL     | docs |", "| longer | code |"]);
-    const rendered = renderLineWithHits(tableLines[1]?.text ?? "", {
-      style: "text",
-      links,
-    });
+    expect(visible).toEqual([
+      "| Name   | Link |",
+      "-".repeat(17),
+      "| ΔL     | docs |",
+      "| longer | code |",
+    ]);
+    const rendered = renderLineWithHits(
+      tableLines.find((line) => line.text.includes("[docs][1]"))?.text ?? "",
+      { style: "text", links },
+    );
     expect(rendered.text).toContain("\x1b[1mΔL\x1b[22m");
     expect(rendered.text).toContain("\x1b]8;;https://ex.com/docs\x1b\\");
   });
@@ -510,20 +516,38 @@ describe("document tables", () => {
     const doc = buildDocument("| Col | Second |\n| --- | :---: |\n| a |\n| bc | d |", 80, []);
     expect(doc.map((line) => line.text)).toEqual([
       "| Col | Second |",
+      "-".repeat(16),
       "| a   |        |",
       "| bc  | d      |",
     ]);
   });
 
-  it("renders the human shade example with aligned pipes", () => {
+  it("renders the human shade example with aligned pipes and header divider", () => {
     const doc = buildDocument(
-      "| Shade | Value | ΔL | ΔC | ΔH |\n| 400 | oklch(68% 0.18 255deg) | | | |",
+      "| Shade | Value | ΔL | ΔC | ΔH |\n" +
+        "-".repeat(10) +
+        "\n| 400 | oklch(68% 0.18 255deg) | | | |",
       80,
       [],
     );
     expect(doc.map((line) => line.text)).toEqual([
       "| Shade | Value                  | ΔL | ΔC | ΔH |",
+      "-".repeat(49),
       "| 400   | oklch(68% 0.18 255deg) |    |    |    |",
     ]);
+  });
+
+  it("regenerates the divider from visible header width with links and markers", () => {
+    const doc = buildDocument(
+      "| **Name** | [docs][1] |\n" + "-".repeat(40) + "\n| **ΔL** | [more][2] |",
+      12,
+      [],
+    );
+    expect(doc.map((line) => line.text)).toEqual([
+      "| **Name** | [docs][1] |",
+      "-".repeat(15),
+      "| **ΔL**   | [more][2] |",
+    ]);
+    expect(doc.some((line) => line.text.includes("────"))).toBe(false);
   });
 });
