@@ -1,4 +1,5 @@
 import type { PageLink } from "../extract/readability.js";
+import { MONO_THEME, type Theme, type ThemeRole } from "../theme.js";
 import type { DocStyle } from "./document.js";
 import { applyStarRun } from "./stars.js";
 
@@ -19,6 +20,7 @@ export interface StyleOptions {
   readonly selection?: SelectionRange;
   readonly focusedLink?: number | null;
   readonly focusedImage?: boolean;
+  readonly theme?: Theme;
 }
 
 export interface LinkHit {
@@ -64,6 +66,14 @@ const REF_OPEN = "\x1b[2m";
 const REF_CLOSE = "\x1b[22m";
 const OSC8_CLOSE = "\x1b]8;;\x1b\\";
 
+function roleOpen(theme: Theme, role: ThemeRole): string {
+  return theme.roles[role].open;
+}
+
+function roleClose(theme: Theme, role: ThemeRole): string {
+  return theme.roles[role].close;
+}
+
 function stripControl(value: string): string {
   let out = "";
   for (const char of value) {
@@ -100,19 +110,20 @@ function token(
   return { text, open, close, href, linkIndex };
 }
 
-function prepare(text: string, style: DocStyle): Prepared {
+function prepare(text: string, style: DocStyle, theme: Theme = MONO_THEME): Prepared {
   if (style === "heading") {
     const match = /^\s*(#{1,6})\s+/.exec(text);
     const level = match?.[1]?.length ?? 2;
     const body = match === null ? text : text.slice(match[0].length);
-    const base = level <= 1 ? "\x1b[1;4m" : level === 2 ? "\x1b[1m" : "\x1b[1;2m";
+    const attrs = level <= 1 ? "\x1b[1;4m" : level === 2 ? "\x1b[1m" : "\x1b[1;2m";
+    const base = `${attrs}${roleOpen(theme, "brand")}`;
     return { base, prefix: null, body };
   }
   if (style === "quote") {
     const match = /^(\s*)>\s?/.exec(text);
     const indent = match?.[1] ?? "";
     return {
-      base: BASE_SGR.quote,
+      base: `${BASE_SGR.quote}${roleOpen(theme, "secondary")}`,
       prefix: token(`${indent}│ `, "", "", null, null),
       body: match === null ? text : text.slice(match[0].length),
     };
@@ -138,9 +149,14 @@ function prepare(text: string, style: DocStyle): Prepared {
     return { base: "", prefix: null, body: text };
   }
   if (style === "rule") {
-    return { base: BASE_SGR.rule, prefix: null, body: text.replace(/^-{3,}$/, "───") };
+    return {
+      base: `${BASE_SGR.rule}${roleOpen(theme, "border")}`,
+      prefix: null,
+      body: text.replace(/^-{3,}$/, "───"),
+    };
   }
-  return { base: BASE_SGR[style], prefix: null, body: text };
+  const base = `${BASE_SGR[style]}${style === "code" || style === "links" || style === "image" ? roleOpen(theme, "secondary") : ""}`;
+  return { base, prefix: null, body: text };
 }
 
 function emphasisSgr(strong: boolean, em: boolean): { open: string; close: string } {
@@ -149,7 +165,11 @@ function emphasisSgr(strong: boolean, em: boolean): { open: string; close: strin
   return { open, close };
 }
 
-function tokenize(body: string, linksByIndex: Map<number, PageLink>): Token[] {
+function tokenize(
+  body: string,
+  linksByIndex: Map<number, PageLink>,
+  theme: Theme = MONO_THEME,
+): Token[] {
   const tokens: Token[] = [];
   let strong = false;
   let em = false;
@@ -176,8 +196,8 @@ function tokenize(body: string, linksByIndex: Map<number, PageLink>): Token[] {
         tokens.push(
           token(
             reference[1] ?? "",
-            emphasis.open + LINK_OPEN,
-            LINK_CLOSE + emphasis.close,
+            emphasis.open + LINK_OPEN + roleOpen(theme, "link"),
+            roleClose(theme, "link") + LINK_CLOSE + emphasis.close,
             href,
             linkNumber,
           ),
@@ -195,8 +215,8 @@ function tokenize(body: string, linksByIndex: Map<number, PageLink>): Token[] {
         tokens.push(
           token(
             inlineLink[1] ?? "",
-            emphasis.open + LINK_OPEN,
-            LINK_CLOSE + emphasis.close,
+            emphasis.open + LINK_OPEN + roleOpen(theme, "link"),
+            roleClose(theme, "link") + LINK_CLOSE + emphasis.close,
             href,
             null,
           ),
@@ -342,9 +362,10 @@ export function renderLineWithHits(text: string, options: StyleOptions): StyledL
   if (clean.length === 0) {
     return { text: "", hits: [] };
   }
-  const { base, prefix, body } = prepare(clean, options.style);
+  const theme = options.theme ?? MONO_THEME;
+  const { base, prefix, body } = prepare(clean, options.style, theme);
   const linksByIndex = new Map(options.links.map((link) => [link.index, link]));
-  const tokens = tokenize(body, linksByIndex);
+  const tokens = tokenize(body, linksByIndex, theme);
   if (prefix !== null) {
     tokens.unshift(prefix);
   }
@@ -374,7 +395,7 @@ export function renderLineWithHits(text: string, options: StyleOptions): StyledL
       part.href !== null &&
       part.linkIndex === options.focusedLink;
     if (focused) {
-      out += `\x1b[1;7m${part.text}\x1b[0m`;
+      out += `\x1b[1;7m${roleOpen(theme, "focus")}${part.text}\x1b[0m`;
     } else {
       out += renderTokenText(part.text, column, options.selection, options.search);
     }
@@ -405,7 +426,7 @@ export function renderLineWithHits(text: string, options: StyleOptions): StyledL
     out += "\x1b[0m";
   }
   if (options.focusedImage === true) {
-    out = `\x1b[1;7m${out}\x1b[0m`;
+    out = `\x1b[1;7m${roleOpen(theme, "focus")}${out}\x1b[0m`;
   }
   return { text: out, hits: hits.map((hit) => ({ ...hit })) };
 }

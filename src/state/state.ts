@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { resolveStateDir } from "../config/paths.js";
 import { stripControlChars } from "../sanitize.js";
+import { isThemeName, type ThemeName } from "../theme.js";
 
 export interface HistoryEntry {
   readonly url: string;
@@ -229,4 +230,30 @@ export function saveSession(
     })),
   };
   saveState(env, home, "session.json", safe);
+}
+
+export interface SettingsState {
+  readonly theme: ThemeName;
+}
+
+function parseSettings(raw: unknown): SettingsState {
+  if (!isRecord(raw) || !isThemeName(raw.theme)) {
+    return { theme: "mono" };
+  }
+  return { theme: raw.theme };
+}
+
+export function loadSettings(
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): SettingsState {
+  return loadState(env, home, "settings.json", parseSettings);
+}
+
+export function saveSettings(
+  settings: SettingsState,
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): void {
+  saveState(env, home, "settings.json", { theme: settings.theme });
 }

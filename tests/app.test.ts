@@ -521,7 +521,7 @@ describe("App images", () => {
     }
     app.handleKeys("j".repeat(8));
     const scrolled = app.render();
-    expect(scrolled.some((row) => row.image !== null && row.image.includes("r=1;"))).toBe(false);
+    expect(scrolled.some((row) => row.image?.includes("r=1;"))).toBe(false);
   });
 
   it("skips image fetching when the protocol is none", async () => {
@@ -1613,5 +1613,253 @@ describe("App linked image Tab focus", () => {
     app.handleKeys(`\x1b[<0;3;${imageRow + 1}M\x1b[<0;3;${imageRow + 1}m`);
     expect(app.mode).toBe("image");
     expect(app.activeTab.url).toBe("https://ex.com/a");
+  });
+});
+
+describe("App site label and toolbar hover", () => {
+  const strip = (text: string) => text.replaceAll("\x1b", "").replace(/\[[0-9;]*m/g, "");
+  const COLOR_SGR = new RegExp("\\x1b\\[(?:3[0-7]|9[0-7]|38;|48;|39m|49m)[0-9;]*m");
+
+  it("shows the stripped site name, navigates to the site root on click and hides it on blank", async () => {
+    const loads: string[] = [];
+    const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "scrynet-site-")) };
+    const { app } = makeApp({
+      env,
+      loadPageImpl: async (url) => {
+        loads.push(url);
+        return { url, article: article({ title: `T ${url}` }), usedHeadless: false };
+      },
+    });
+    expect(strip(app.render()[0]?.text ?? "")).not.toContain("ex.com");
+    await app.openUrl("http://www.ex.com:8080/a/b");
+    const row = strip(app.render()[0]?.text ?? "");
+    const siteStart = row.lastIndexOf("ex.com");
+    expect(siteStart).toBeGreaterThanOrEqual(0);
+    expect(row).toContain("[settings]");
+    app.handleKeys(`\x1b[<0;${siteStart + 1};1M\x1b[<0;${siteStart + 1};1m`);
+    await app.settle();
+    expect(app.activeTab.url).toBe("http://www.ex.com:8080/");
+    expect(loads.at(-1)).toBe("http://www.ex.com:8080/");
+    expect(strip(app.render()[0]?.text ?? "")).toContain("ex.com");
+  });
+
+  it("keeps truncated top bar hit cells aligned for site and settings", async () => {
+    const { app } = makeApp({
+      width: 30,
+      height: 16,
+      loadPageImpl: async (url) => ({
+        url,
+        article: article({ title: `A very long page title ${"with words ".repeat(10)}` }),
+        usedHeadless: false,
+      }),
+    });
+    await app.openUrl("https://www.verylongsite.com/a/very/long/path?x=1");
+    const plain = strip(app.render()[0]?.text ?? "");
+    expect(plain.length).toBe(30);
+    const siteStart = plain.lastIndexOf("verylongsite");
+    expect(siteStart).toBeGreaterThanOrEqual(12);
+    expect(plain.at(-1)).toBe("⚙");
+    app.handleKeys(`\x1b[<35;${siteStart + 1};1M`);
+    expect(app.render()[0]?.text).toContain("\x1b[1;7m");
+    app.handleKeys(`\x1b[<0;${siteStart + 1};1M\x1b[<0;${siteStart + 1};1m`);
+    await app.settle();
+    expect(app.activeTab.url).toBe("https://www.verylongsite.com/");
+    const settingsStart = strip(app.render()[0]?.text ?? "").lastIndexOf("⚙");
+    expect(settingsStart).toBe(29);
+    app.handleKeys(`\x1b[<35;${settingsStart + 1};1M`);
+    expect(app.render()[0]?.text).toContain("\x1b[1;7m⚙\x1b[0m");
+  });
+
+  it("updates the site name when switching tabs", async () => {
+    const { app } = makeApp({
+      loadPageImpl: async (url) => ({
+        url,
+        article: article({ title: `T ${url}` }),
+        usedHeadless: false,
+      }),
+    });
+    await app.openUrl("https://dout.dev/post");
+    expect(strip(app.render()[0]?.text ?? "")).toContain("dout.dev");
+    app.handleKeys("t");
+    app.handleKeys("\x1b");
+    await app.openUrl("https://www.adnkronos.com/x");
+    expect(strip(app.render()[0]?.text ?? "")).toContain("adnkronos.com");
+    expect(strip(app.render()[0]?.text ?? "")).not.toContain("dout.dev");
+    app.handleKeys("[");
+    expect(strip(app.render()[0]?.text ?? "")).toContain("dout.dev");
+  });
+
+  it("tracks hover on every toolbar control and clears on mouse leave", async () => {
+    const { app } = makeApp({
+      loadPageImpl: async (url) => ({
+        url,
+        article: article({ title: `T ${url}` }),
+        usedHeadless: false,
+      }),
+    });
+    await app.openUrl("https://ex.com/a");
+    await app.openUrl("https://ex.com/b");
+    await app.openUrl("https://ex.com/c");
+    app.handleKeys("b"); // back to /b: back and forward both enabled
+    await app.settle();
+    const row = () => app.render()[0]?.text ?? "";
+    expect(row()).toContain("\x1b[2m ←  \x1b[22m".length > 0 ? "\x1b[22m" : "");
+    const plain = strip(row());
+    const siteStart = plain.lastIndexOf("ex.com");
+    const settingsStart = plain.indexOf("[settings]");
+    expect(siteStart).toBeGreaterThan(0);
+    expect(settingsStart).toBeGreaterThan(0);
+    const hover = (col: number) => app.handleKeys(`\x1b[<35;${col + 1};1M`);
+    hover(0);
+    expect(row()).toContain("\x1b[1;7m ←  \x1b[0m");
+    hover(4);
+    expect(row()).toContain("\x1b[1;7m →  \x1b[0m");
+    expect(row()).not.toContain("\x1b[1;7m ←  \x1b[0m");
+    hover(8);
+    expect(row()).toContain("\x1b[1;7m ↻  \x1b[0m");
+    hover(siteStart);
+    expect(row()).toContain("\x1b[1;7mex.com\x1b[0m");
+    hover(settingsStart);
+    expect(row()).toContain("\x1b[1;7m[settings]\x1b[0m");
+    app.handleKeys("\x1b[<35;1;3M"); // mouse leave to tab row
+    expect(row()).not.toContain("\x1b[1;7m");
+  });
+
+  it("keeps disabled toolbar buttons dim and inert on hover", async () => {
+    const { app } = makeApp();
+    await app.openUrl("https://ex.com/a");
+    app.render();
+    app.handleKeys("\x1b[<35;1;1M"); // back disabled
+    let row = app.render()[0]?.text ?? "";
+    expect(row).toContain("\x1b[2m ←  \x1b[22m");
+    expect(row).not.toContain("\x1b[1;7m ← ");
+    app.handleKeys("\x1b[<35;5;1M"); // forward disabled
+    row = app.render()[0]?.text ?? "";
+    expect(row).toContain("\x1b[2m →  \x1b[22m");
+    expect(row).not.toContain("\x1b[1;7m → ");
+  });
+
+  it("applies ansi and brand themes to chrome, content and status without color in mono", async () => {
+    const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "scrynet-theme-")) };
+    const { app } = makeApp({
+      env,
+      width: 80,
+      height: 20,
+      loadPageImpl: async (url) => ({
+        url,
+        article: article({
+          html: `<h1>Heading</h1><p><a href="https://ex.com/next">next link</a></p><p>${"word ".repeat(80)}</p>`,
+          text: "word ".repeat(80),
+          links: [{ index: 1, text: "next link", url: "https://ex.com/next" }],
+        }),
+        usedHeadless: false,
+      }),
+    });
+    await app.openUrl("https://ex.com/a");
+    const mono = app
+      .render()
+      .map((item) => item.text)
+      .join("\n");
+    expect(app.theme).toBe("mono");
+    expect(mono).not.toMatch(COLOR_SGR);
+    app.handleKeys("s");
+    expect(app.mode).toBe("settings");
+    app.handleKeys("\x1b[C");
+    expect(app.theme).toBe("ansi");
+    const ansiOverlay = app.render();
+    const ansi = ansiOverlay.map((item) => item.text).join("\n");
+    expect(ansi).toMatch(COLOR_SGR);
+    expect(ansiOverlay[0]?.text).toContain("\x1b[92m"); // site/settings/brand chrome
+    expect(ansiOverlay.at(-1)?.text).toMatch(COLOR_SGR);
+    app.handleKeys("\x1b");
+    const ansiContent = app
+      .render()
+      .map((item) => item.text)
+      .join("\n");
+    expect(ansiContent).toContain("\x1b[96m"); // link accent
+    expect(ansiContent).toContain("\x1b[92m"); // heading accent
+    app.handleKeys("s");
+    app.handleKeys("3");
+    expect(app.theme).toBe("brand");
+    app.handleKeys("\x1b");
+    const brandRows = app.render();
+    const brand = brandRows.map((item) => item.text).join("\n");
+    expect(brand).toContain("\x1b[38;2;102;245;163m");
+    expect(brand).toContain("\x1b[48;2;36;77;57m"); // active tab selected surface
+    expect(brand).toContain("\x1b[48;2;16;27;22m"); // status panel surface
+    expect(brandRows[0]?.text).toContain("38;2;102;245;163m");
+    expect(app.mode).toBe("normal");
+  });
+});
+
+describe("App settings and theme persistence", () => {
+  const strip = (text: string) => text.replaceAll("\x1b", "").replace(/\[[0-9;]*m/g, "");
+  const COLOR_SGR = new RegExp("\\x1b\\[(?:3[0-7]|9[0-7]|38;|48;|39m|49m)[0-9;]*m");
+
+  it("opens settings button with mouse, selects themes by click/keyboard and Esc closes", async () => {
+    const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "scrynet-settings-")) };
+    const { app } = makeApp({ env });
+    await app.openUrl("https://ex.com/a");
+    const top = strip(app.render()[0]?.text ?? "");
+    const settingsStart = top.indexOf("[settings]");
+    expect(settingsStart).toBeGreaterThanOrEqual(0);
+    app.handleKeys(`\x1b[<0;${settingsStart + 1};1M\x1b[<0;${settingsStart + 1};1m`);
+    expect(app.mode).toBe("settings");
+    const rows = app.render();
+    expect(rows.some((row) => strip(row.text).includes("Theme: mono"))).toBe(true);
+    expect(rows.some((row) => strip(row.text).includes("1. mono"))).toBe(true);
+    app.handleKeys("\x1b");
+    expect(app.mode).toBe("normal");
+    app.handleKeys("s");
+    app.handleKeys("\x1b[C"); // ansi
+    expect(app.themePreference).toBe("ansi");
+    app.handleKeys("\x1b[C"); // brand
+    expect(app.themePreference).toBe("brand");
+    app.handleKeys("\x1b[D"); // ansi
+    expect(app.themePreference).toBe("ansi");
+    app.handleKeys("1");
+    expect(app.themePreference).toBe("mono");
+    // mouse select an option
+    const optionRow = app.render().findIndex((row) => strip(row.text).includes("2. ansi"));
+    expect(optionRow).toBeGreaterThan(0);
+    app.handleKeys(`\x1b[<0;3;${optionRow + 1}M\x1b[<0;3;${optionRow + 1}m`);
+    expect(app.themePreference).toBe("ansi");
+  });
+
+  it("persists the chosen theme across restarts with 0600 settings file", async () => {
+    const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "scrynet-persist-")) };
+    const first = makeApp({ env }).app;
+    first.handleKeys("s");
+    first.handleKeys("2");
+    expect(first.themePreference).toBe("ansi");
+    const { statSync, readFileSync } = await import("node:fs");
+    const file = join(env.XDG_STATE_HOME, "scrynet", "settings.json");
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ theme: "ansi" });
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    const second = makeApp({ env }).app;
+    expect(second.themePreference).toBe("ansi");
+    expect(second.theme).toBe("ansi");
+    expect(
+      makeApp({ env: { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "scrynet-default-")) } }).app
+        .theme,
+    ).toBe("mono");
+  });
+
+  it("forces mono under NO_COLOR and TERM=dumb even with persisted ansi/brand", async () => {
+    const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "scrynet-nocolor-")) };
+    const first = makeApp({ env }).app;
+    first.handleKeys("s");
+    first.handleKeys("3");
+    expect(first.themePreference).toBe("brand");
+    for (const override of [{ NO_COLOR: "1" }, { TERM: "dumb" }]) {
+      const forcedEnv = { XDG_STATE_HOME: env.XDG_STATE_HOME, ...override };
+      const forced = makeApp({ env: forcedEnv }).app;
+      expect(forced.theme).toBe("mono");
+      expect(forced.themePreference).toBe("brand");
+      await forced.openUrl("https://ex.com/a");
+      forced.handleKeys("s");
+      const rows = forced.render();
+      expect(rows.map((row) => row.text).join("\n")).not.toMatch(COLOR_SGR);
+    }
   });
 });

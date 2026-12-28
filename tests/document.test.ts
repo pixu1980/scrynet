@@ -539,7 +539,7 @@ describe("document tables", () => {
 
   it("regenerates the divider from visible header width with links and markers", () => {
     const doc = buildDocument(
-      "| **Name** | [docs][1] |\n" + "-".repeat(40) + "\n| **ΔL** | [more][2] |",
+      `| **Name** | [docs][1] |\n${"-".repeat(40)}\n| **ΔL** | [more][2] |`,
       12,
       [],
     );

@@ -1,4 +1,5 @@
 import { stripControlChars } from "../sanitize.js";
+import { MONO_THEME, paintRole, type Theme } from "../theme.js";
 import { ansiTruncate, truncate } from "./text.js";
 
 export interface TabBarTab {
@@ -117,6 +118,7 @@ export class TabBar {
     activeIndex: number,
     width: number,
     hover: TabBarHover,
+    theme: Theme = MONO_THEME,
   ): string {
     const count = tabs.length;
     this.cells = [];
@@ -143,6 +145,9 @@ export class TabBar {
       );
     }
     const parts: string[] = [];
+    const separatorCell = theme.colored ? paintRole(theme, "border", "│") : "\x1b[2m│\x1b[22m";
+    const focusOpen = theme.roles.focus.open;
+    const focusClose = theme.roles.focus.close;
     let col = 0;
     for (let i = first; i < Math.min(count, first + visibleCount); i += 1) {
       const tab = tabs[i];
@@ -150,7 +155,7 @@ export class TabBar {
         continue;
       }
       if (col > 0) {
-        parts.push("\x1b[2m│\x1b[22m");
+        parts.push(separatorCell);
         col += 1;
       }
       const raw = this.rawFor(tab, i);
@@ -165,20 +170,56 @@ export class TabBar {
           : this.marqueeWindow()
         : truncate(raw, inner).padEnd(inner);
       const hovered = i === hover.index;
-      const glyphStyle = hover.close ? "\x1b[1;4m×\x1b[24;22m" : "\x1b[1m×\x1b[22m";
-      const restoreOuter = active ? "" : "\x1b[2m";
+      let glyphStyle: string;
+      if (hover.close) {
+        glyphStyle = theme.colored
+          ? `${focusOpen}\x1b[1;4m×\x1b[24;22m${focusClose}`
+          : "\x1b[1;4m×\x1b[24;22m";
+      } else {
+        glyphStyle = "\x1b[1m×\x1b[22m";
+      }
+      const restoreOuter = active
+        ? ""
+        : theme.colored
+          ? `\x1b[2m${theme.roles.secondary.open}`
+          : "\x1b[2m";
       const closeGlyph = hovered ? ` ${glyphStyle}${restoreOuter} ` : " ".repeat(TAB_PAD_RIGHT);
       const padded = `${" ".repeat(TAB_PAD_LEFT)}${content}${closeGlyph}`;
       this.cells.push({ start: col, end: col + cellWidth, index: i });
-      parts.push(active ? `\x1b[7m${padded}\x1b[27m` : `\x1b[2m${padded}\x1b[22m`);
+      if (!theme.colored) {
+        parts.push(active ? `\x1b[7m${padded}\x1b[27m` : `\x1b[2m${padded}\x1b[22m`);
+      } else if (active) {
+        const selectedOpen = theme.roles.selected.open;
+        if (selectedOpen.length > 0) {
+          parts.push(
+            `${selectedOpen}${theme.roles.brand.open}\x1b[1m${padded}${theme.roles.brand.close}\x1b[0m`,
+          );
+        } else {
+          parts.push(
+            `\x1b[1;7m${theme.roles.brand.open}${padded}${theme.roles.brand.close}\x1b[0m`,
+          );
+        }
+      } else {
+        parts.push(
+          `\x1b[2m${theme.roles.secondary.open}${padded}${theme.roles.secondary.close}\x1b[22m`,
+        );
+      }
       col += cellWidth;
     }
     if (col + separator + PLUS_WIDTH <= width) {
-      parts.push("\x1b[2m│\x1b[22m");
+      parts.push(separatorCell);
       col += separator;
       this.plusCell = { start: col, end: col + PLUS_WIDTH };
       const plusBody = "  +  ";
-      parts.push(hover.plus ? `\x1b[7m${plusBody}\x1b[27m` : `\x1b[2m${plusBody}\x1b[22m`);
+      if (!theme.colored) {
+        parts.push(hover.plus ? `\x1b[7m${plusBody}\x1b[27m` : `\x1b[2m${plusBody}\x1b[22m`);
+      } else {
+        parts.push(
+          hover.plus
+            ? `\x1b[1;7m${focusOpen}${plusBody}\x1b[0m`
+            : `\x1b[2m${theme.roles.secondary.open}${plusBody}${theme.roles.secondary.close}\x1b[22m`,
+        );
+      }
       col += PLUS_WIDTH;
     }
     return ansiTruncate(parts.join(""), width);

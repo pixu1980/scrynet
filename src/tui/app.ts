@@ -33,13 +33,16 @@ import {
   type HistoryEntry,
   loadBookmarks,
   loadHistory,
+  loadSettings,
   type SessionState,
   type SessionTab,
   saveBookmarks,
   saveHistory,
   saveSession,
+  saveSettings,
   toggleBookmark,
 } from "../state/state.js";
+import { paintRole, resolveTheme, THEME_NAMES, type Theme, type ThemeName } from "../theme.js";
 import { defaultWriteExport } from "./export.js";
 import type { Key, MouseKey } from "./keys.js";
 import { parseKeys } from "./keys.js";
@@ -53,7 +56,7 @@ import {
   truncate,
 } from "./text.js";
 
-export type AppMode = "normal" | "address" | "search" | "bookmarks" | "help" | "image";
+export type AppMode = "normal" | "address" | "search" | "bookmarks" | "help" | "image" | "settings";
 
 export interface ScreenRow {
   readonly text: string;
@@ -90,6 +93,30 @@ interface ModalRect {
   readonly col: number;
   readonly rows: number;
   readonly cols: number;
+}
+
+type ToolbarControl = "back" | "forward" | "reload" | "site" | "settings";
+
+interface TopBarLayout {
+  readonly middleWidth: number;
+  readonly site: {
+    readonly text: string;
+    readonly start: number;
+    readonly end: number;
+  } | null;
+  readonly counter: {
+    readonly text: string;
+    readonly start: number;
+    readonly end: number;
+  } | null;
+  readonly settings: {
+    readonly text: string;
+    readonly start: number;
+    readonly end: number;
+  };
+  readonly backEnabled: boolean;
+  readonly forwardEnabled: boolean;
+  readonly reloadEnabled: boolean;
 }
 
 export interface TabView {
@@ -190,6 +217,8 @@ const NAV_BACK_START = 0;
 const NAV_FORWARD_START = NAV_BACK_START + NAV_BUTTON_WIDTH;
 const NAV_RELOAD_START = NAV_FORWARD_START + NAV_BUTTON_WIDTH;
 const NAV_URL_START = NAV_RELOAD_START + NAV_BUTTON_WIDTH;
+const SETTINGS_LABEL = "[settings]";
+const SETTINGS_COMPACT = "⚙";
 const WHEEL_STEP = 1;
 const TAB_ROW = 2;
 const CONTENT_ROW = 4;
@@ -206,12 +235,40 @@ const HELP_LINES = [
   "b/f          back / forward",
   "m            toggle bookmark",
   "v            bookmarks list",
+  "s            settings / theme",
   "E            export markdown to file",
   "Tab/S-Tab    focus next / previous link",
   "Enter        open focused link (or 1-9 numbered link)",
   "t w ] [      new tab / close tab / next tab / prev tab",
   "q            quit",
 ];
+
+function siteNameForUrl(rawUrl: string): string {
+  if (rawUrl.trim().length === 0 || rawUrl.startsWith("about:")) {
+    return "";
+  }
+  try {
+    const url = new URL(rawUrl);
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      return "";
+    }
+    return url.hostname.replace(/^www\./i, "");
+  } catch {
+    return "";
+  }
+}
+
+function siteRootForUrl(rawUrl: string): string | null {
+  try {
+    const url = new URL(rawUrl);
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      return null;
+    }
+    return `${url.origin}/`;
+  } catch {
+    return null;
+  }
+}
 
 function blankTab(): Tab {
   return {
@@ -279,6 +336,9 @@ export class App {
   private hoveredTabIndex: number | null = null;
   private hoveredClose = false;
   private hoveredPlus = false;
+  private hoveredControl: ToolbarControl | null = null;
+  private themePreferenceValue: ThemeName;
+  private readonly settingsOptionRows = new Map<number, ThemeName>();
   private readonly imageBoxes = new Map<string, ImageBox>();
   private modal: ModalState | null = null;
   private addressSelectAll = false;
@@ -300,6 +360,7 @@ export class App {
     this.writeExport = options.writeExport ?? defaultWriteExport;
     this.clipboard = options.clipboard ?? (() => {});
     this.clipboardReader = options.clipboardReader ?? (() => {});
+    this.themePreferenceValue = loadSettings(this.env, this.home).theme;
     this.bookmarks = loadBookmarks(this.env, this.home);
     this.historyEntries = loadHistory(this.env, this.home);
   }
@@ -318,6 +379,19 @@ export class App {
 
   get quit(): boolean {
     return this.quitFlag;
+  }
+
+  /** Active theme name (mono when NO_COLOR / TERM=dumb forces it). */
+  get theme(): ThemeName {
+    return this.activeTheme.name;
+  }
+
+  get themePreference(): ThemeName {
+    return this.themePreferenceValue;
+  }
+
+  private get activeTheme(): Theme {
+    return resolveTheme(this.themePreferenceValue, this.env);
   }
 
   get loading(): boolean {
@@ -726,6 +800,7 @@ export class App {
 
   private newTab(): void {
     this.selection = null;
+    this.hoveredControl = null;
     this.tabBar.reset();
     this.tabList.push(blankTab());
     this.activeTabIndex = this.tabList.length - 1;
@@ -736,6 +811,7 @@ export class App {
   }
 
   private activateTab(index: number): void {
+    this.hoveredControl = null;
     const count = this.tabList.length;
     if (count === 0) {
       return;
@@ -766,6 +842,7 @@ export class App {
     }
     this.hoveredTabIndex = null;
     this.hoveredClose = false;
+    this.hoveredControl = null;
     this.modeValue = "normal";
     this.message = "";
     this.lazyLoadTab(this.tab);
@@ -909,6 +986,10 @@ export class App {
       }
       if (char === "v") {
         this.modeValue = "bookmarks";
+        return;
+      }
+      if (char === "s") {
+        this.openSettings();
         return;
       }
       if (char === "j") {
@@ -1080,6 +1161,10 @@ export class App {
       if (url.length > 0) {
         this.enqueue(() => this.navigate(url, { push: false }));
       }
+      return;
+    }
+    if (this.modeValue === "settings") {
+      this.handleSettingsKey(key);
       return;
     }
     if (this.modeValue === "address") {
@@ -1266,6 +1351,8 @@ export class App {
       this.hoveredClose = onClose;
       this.hoveredPlus = onPlus;
     }
+    const control = this.toolbarControlAt(this.topBarLayout(this.tab), row, column);
+    this.hoveredControl = control;
   }
 
   private handleMousePress(row: number, column: number): void {
@@ -1307,6 +1394,12 @@ export class App {
   }
 
   private clickAction(mode: AppMode, row: number, column: number): void {
+    if (mode === "settings") {
+      if (this.modeValue === "settings") {
+        this.handleSettingsClick(row, column);
+      }
+      return;
+    }
     if (mode === "image") {
       if (this.modeValue === "image") {
         this.handleModalClick(row, column);
@@ -1338,22 +1431,35 @@ export class App {
       return;
     }
     if (row === 0) {
+      const layout = this.topBarLayout(this.tab);
       if (column >= NAV_BACK_START && column < NAV_BACK_START + NAV_BUTTON_WIDTH) {
-        this.enqueue(() => this.goHistory(-1));
+        if (layout.backEnabled) {
+          this.enqueue(() => this.goHistory(-1));
+        }
         return;
       }
       if (column >= NAV_FORWARD_START && column < NAV_FORWARD_START + NAV_BUTTON_WIDTH) {
-        this.enqueue(() => this.goHistory(1));
+        if (layout.forwardEnabled) {
+          this.enqueue(() => this.goHistory(1));
+        }
         return;
       }
       if (column >= NAV_RELOAD_START && column < NAV_RELOAD_START + NAV_BUTTON_WIDTH) {
         const url = this.tab.url;
-        if (url.length > 0) {
+        if (layout.reloadEnabled && url.length > 0) {
           this.enqueue(() => this.navigate(url, { push: false }));
         }
         return;
       }
-      if (column >= NAV_URL_START) {
+      if (layout.site !== null && column >= layout.site.start && column < layout.site.end) {
+        this.navigateSiteRoot();
+        return;
+      }
+      if (column >= layout.settings.start && column < layout.settings.end) {
+        this.openSettings();
+        return;
+      }
+      if (column >= NAV_URL_START && column < NAV_URL_START + layout.middleWidth) {
         this.handleUrlBarClick(column);
       }
       return;
@@ -1745,9 +1851,16 @@ export class App {
         break;
       }
       const isThumb = i >= thumbStart && i < thumbStart + thumbSize;
+      const theme = this.activeTheme;
+      const thumb = theme.colored
+        ? `\x1b[1m${paintRole(theme, "focus", "┃")}\x1b[22m`
+        : "\x1b[1m┃\x1b[22m";
+      const track = theme.colored
+        ? `\x1b[2m${paintRole(theme, "border", "│")}\x1b[22m`
+        : "\x1b[2m│\x1b[22m";
       rows[CONTENT_ROW + i] = {
         ...row,
-        bar: isThumb ? "\x1b[1m┃\x1b[22m" : "\x1b[2m│\x1b[22m",
+        bar: isThumb ? thumb : track,
       };
     }
   }
@@ -1809,6 +1922,9 @@ export class App {
   }
 
   private statusLine(): string {
+    const theme = this.activeTheme;
+    const dimOpen = theme.colored ? `\x1b[2m${theme.roles.secondary.open}` : "\x1b[2m";
+    const dimClose = theme.colored ? `${theme.roles.secondary.close}\x1b[22m` : "\x1b[22m";
     const meta = ` ${stripControlChars(this.statusInfo())} `;
     const budget = Math.max(1, this.width - meta.length - 1);
     const hints = this.hintCandidates();
@@ -1824,55 +1940,375 @@ export class App {
     }
     let left: string;
     if (this.modeValue === "search") {
-      const prompt = `/${stripControlChars(this.inputValue)}█`;
-      const hintBudget = Math.max(1, budget - prompt.length - 3);
+      const promptPlain = `/${stripControlChars(this.inputValue)}█`;
+      const prompt = theme.colored ? paintRole(theme, "brand", promptPlain) : promptPlain;
+      const hintBudget = Math.max(1, budget - promptPlain.length - 3);
       const hint = chosenHint.length <= hintBudget ? chosenHint : shortest;
-      left = ` ${prompt} · \x1b[2m${hint}\x1b[22m`;
+      left = ` ${prompt} · ${dimOpen}${hint}${dimClose}`;
     } else {
       let msgPart = "";
       if (msg.length > 0) {
         const room = budget - chosenHint.length - 3;
         if (room >= 6) {
-          msgPart = `${truncate(msg, room)} · `;
+          const truncated = truncate(msg, room);
+          msgPart = `${theme.colored ? paintRole(theme, "foreground", truncated) : truncated} · `;
         }
       }
-      left = ` ${msgPart}\x1b[2m${chosenHint}\x1b[22m`;
+      left = ` ${msgPart}${dimOpen}${chosenHint}${dimClose}`;
     }
     const leftPlain = stripAnsiText(left);
     const gap = Math.max(1, this.width - leftPlain.length - meta.length);
-    return ansiTruncate(`${left}${" ".repeat(gap)}\x1b[2m${meta}\x1b[22m`, this.width);
+    const metaStyled = theme.colored ? paintRole(theme, "brand", meta) : `\x1b[2m${meta}\x1b[22m`;
+    const line = ansiTruncate(`${left}${" ".repeat(gap)}${metaStyled}`, this.width);
+    if (theme.roles.surface.open.length > 0) {
+      return `${theme.roles.surface.open}${line}${theme.roles.surface.close}`;
+    }
+    return line;
+  }
+
+  private paintDim(text: string): string {
+    const theme = this.activeTheme;
+    return theme.colored
+      ? `\x1b[2m${paintRole(theme, "secondary", text)}\x1b[22m`
+      : `\x1b[2m${text}\x1b[22m`;
+  }
+
+  private paintHover(text: string): string {
+    return `\x1b[1;7m${paintRole(this.activeTheme, "focus", text)}\x1b[0m`;
+  }
+
+  private toolbarButton(glyph: string, enabled: boolean, hovered: boolean): string {
+    const raw = ` ${glyph}  `;
+    if (!enabled) {
+      return this.paintDim(raw);
+    }
+    if (hovered) {
+      return this.paintHover(raw);
+    }
+    return paintRole(this.activeTheme, "foreground", raw);
+  }
+
+  private topBarLayout(tab: Tab): TopBarLayout {
+    const width = this.width;
+    const settingsText = width >= 32 ? SETTINGS_LABEL : SETTINGS_COMPACT;
+    const settingsWidth = Math.min(width, settingsText.length);
+    const settingsStart = width - settingsWidth;
+    const settings = {
+      text: settingsText.slice(0, settingsWidth),
+      start: settingsStart,
+      end: width,
+    };
+    const navEnd = NAV_URL_START;
+    let right = settingsStart;
+    if (right > navEnd) {
+      right -= 1;
+    }
+    const siteName = siteNameForUrl(tab.url);
+    let site: TopBarLayout["site"] = null;
+    if (siteName.length > 0 && right > navEnd) {
+      const available = right - navEnd;
+      const visible = siteName.slice(0, available);
+      if (visible.length > 0) {
+        site = { text: visible, start: right - visible.length, end: right };
+        right = site.start;
+        if (right > navEnd) {
+          right -= 1;
+        }
+      }
+    }
+    const counterText = `[${this.activeTabIndex + 1}/${this.tabList.length}]`;
+    let counter: TopBarLayout["counter"] = null;
+    if (right - navEnd >= counterText.length) {
+      const start = right - counterText.length;
+      counter = { text: counterText, start, end: right };
+      right = start;
+      if (right > navEnd) {
+        right -= 1;
+      }
+    }
+    const middleWidth = Math.max(0, right - NAV_URL_START);
+    return {
+      middleWidth,
+      site,
+      counter,
+      settings,
+      backEnabled: tab.historyIndex > 0,
+      forwardEnabled: tab.historyIndex >= 0 && tab.historyIndex < tab.history.length - 1,
+      reloadEnabled: tab.url.length > 0,
+    };
+  }
+
+  private toolbarControlAt(
+    layout: TopBarLayout,
+    row: number,
+    column: number,
+  ): ToolbarControl | null {
+    if (row !== 0 || this.modeValue === "image") {
+      return null;
+    }
+    if (column >= NAV_BACK_START && column < NAV_BACK_START + NAV_BUTTON_WIDTH) {
+      return layout.backEnabled ? "back" : null;
+    }
+    if (column >= NAV_FORWARD_START && column < NAV_FORWARD_START + NAV_BUTTON_WIDTH) {
+      return layout.forwardEnabled ? "forward" : null;
+    }
+    if (column >= NAV_RELOAD_START && column < NAV_RELOAD_START + NAV_BUTTON_WIDTH) {
+      return layout.reloadEnabled ? "reload" : null;
+    }
+    if (layout.site !== null && column >= layout.site.start && column < layout.site.end) {
+      return "site";
+    }
+    if (column >= layout.settings.start && column < layout.settings.end) {
+      return "settings";
+    }
+    return null;
+  }
+
+  private navigateSiteRoot(): void {
+    const root = siteRootForUrl(this.tab.url);
+    if (root === null) {
+      return;
+    }
+    this.enqueue(() => this.navigate(root, { push: true }));
+  }
+
+  private openSettings(): void {
+    this.selection = null;
+    this.message = "";
+    this.modeValue = "settings";
+    this.settingsOptionRows.clear();
+  }
+
+  private closeSettings(): void {
+    if (this.modeValue === "settings") {
+      this.modeValue = "normal";
+    }
+  }
+
+  private selectTheme(theme: ThemeName): void {
+    this.themePreferenceValue = theme;
+    saveSettings({ theme }, this.env, this.home);
+  }
+
+  private cycleTheme(delta: number): void {
+    const index = THEME_NAMES.indexOf(this.themePreferenceValue);
+    const next = THEME_NAMES[(index + delta + THEME_NAMES.length) % THEME_NAMES.length];
+    if (next !== undefined) {
+      this.selectTheme(next);
+    }
+  }
+
+  private themeDescription(name: ThemeName): string {
+    if (name === "ansi") {
+      return "brand ANSI16 accent palette";
+    }
+    if (name === "brand") {
+      return "brandkit truecolor surfaces";
+    }
+    return "monochrome attributes, no color SGR";
+  }
+
+  private handleSettingsKey(key: Key): void {
+    if (key.name === "esc") {
+      this.closeSettings();
+      return;
+    }
+    if (key.name === "enter") {
+      this.closeSettings();
+      return;
+    }
+    if (key.name === "left" || key.name === "shift-tab") {
+      this.cycleTheme(-1);
+      return;
+    }
+    if (key.name === "right" || key.name === "tab") {
+      this.cycleTheme(1);
+      return;
+    }
+    if (key.name === "char") {
+      const char = key.char;
+      if (char === "1" || char === "2" || char === "3") {
+        const theme = THEME_NAMES[Number(char) - 1];
+        if (theme !== undefined) {
+          this.selectTheme(theme);
+        }
+        return;
+      }
+      if (char === "h") {
+        this.cycleTheme(-1);
+        return;
+      }
+      if (char === "l" || char === "t") {
+        this.cycleTheme(1);
+      }
+    }
+  }
+
+  private handleSettingsClick(row: number, column: number): void {
+    const option = this.settingsOptionRows.get(row);
+    if (option !== undefined) {
+      this.selectTheme(option);
+      return;
+    }
+    const layout = this.topBarLayout(this.tab);
+    if (row === 0 && column >= layout.settings.start && column < layout.settings.end) {
+      this.closeSettings();
+      return;
+    }
+    this.closeSettings();
   }
 
   private addressRow(tab: Tab): string {
+    const theme = this.activeTheme;
+    const layout = this.topBarLayout(tab);
     const safeUrl = stripControlChars(tab.url);
     const safeTitle = stripControlChars(tab.title);
-    const canBack = tab.historyIndex > 0;
-    const canForward = tab.historyIndex >= 0 && tab.historyIndex < tab.history.length - 1;
-    const back = canBack ? " ←  " : "\x1b[2m ←  \x1b[22m";
-    const forward = canForward ? " →  " : "\x1b[2m →  \x1b[22m";
-    const reload = tab.url.length > 0 ? " ↻  " : "\x1b[2m ↻  \x1b[22m";
-    const prefix = `${back}${forward}${reload}`;
-    const counter = `[${this.activeTabIndex + 1}/${this.tabList.length}]`;
-    let rest: string;
+    const back = this.toolbarButton("←", layout.backEnabled, this.hoveredControl === "back");
+    const forward = this.toolbarButton(
+      "→",
+      layout.forwardEnabled,
+      this.hoveredControl === "forward",
+    );
+    const reload = this.toolbarButton("↻", layout.reloadEnabled, this.hoveredControl === "reload");
+    let content: string;
     if (this.modeValue === "address") {
       const safeInput = stripControlChars(this.inputValue);
       const shown = this.addressSelectAll ? `\x1b[7m${safeInput}\x1b[27m` : safeInput;
-      rest = `> ${shown}█  ${counter}`;
+      const prompt = theme.colored ? paintRole(theme, "brand", ">") : ">";
+      content = `${prompt} ${shown}█`;
     } else if (this.loadingValue) {
       const glyph = SPINNER[this.spinnerIndex % SPINNER.length] ?? "⠋";
-      rest = `\x1b[1m${glyph} Loading\x1b[22m \x1b[2m${stripControlChars(this.loadingUrl)}\x1b[22m  ${counter}`;
+      const loadingUrl = stripControlChars(this.loadingUrl);
+      content = theme.colored
+        ? `\x1b[1m${paintRole(theme, "brand", `${glyph} Loading`)}\x1b[22m ${paintRole(theme, "secondary", loadingUrl)}`
+        : `\x1b[1m${glyph} Loading\x1b[22m \x1b[2m${loadingUrl}\x1b[22m`;
     } else {
       const label = safeUrl.length > 0 ? safeUrl : "about:blank";
-      const url = this.modeValue === "normal" ? `\x1b[1m${label}\x1b[22m` : label;
-      const title = safeTitle.length > 0 ? `\x1b[2m — ${safeTitle}\x1b[22m` : "";
-      rest = `${url}${title}  ${counter}`;
+      const labelStyled = theme.colored ? paintRole(theme, "foreground", label) : label;
+      const url = this.modeValue === "normal" ? `\x1b[1m${labelStyled}\x1b[22m` : labelStyled;
+      const title =
+        safeTitle.length > 0
+          ? theme.colored
+            ? ` ${paintRole(theme, "secondary", `— ${safeTitle}`)}`
+            : `\x1b[2m — ${safeTitle}\x1b[22m`
+          : "";
+      content = `${url}${title}`;
     }
-    return ansiTruncate(prefix + rest, this.width);
+    const onSurface = (text: string): string =>
+      text.length > 0 ? paintRole(theme, "surface", text) : "";
+    let middle = layout.middleWidth > 0 ? ansiTruncate(content, layout.middleWidth) : "";
+    const middlePlain = stripAnsiText(middle);
+    if (middlePlain.length < stripAnsiText(content).length) {
+      middle += "\x1b[0m";
+    }
+    const middleStyled = onSurface(middle);
+    const middlePadStyled = onSurface(
+      " ".repeat(Math.max(0, layout.middleWidth - middlePlain.length)),
+    );
+    let row = `${onSurface(back)}${onSurface(forward)}${onSurface(reload)}${middleStyled}${middlePadStyled}`;
+    let cursor = NAV_URL_START + layout.middleWidth;
+    const segments: Array<{ start: number; end: number; text: string }> = [];
+    if (layout.counter !== null) {
+      segments.push({
+        start: layout.counter.start,
+        end: layout.counter.end,
+        text: paintRole(theme, "secondary", layout.counter.text),
+      });
+    }
+    if (layout.site !== null) {
+      segments.push({
+        start: layout.site.start,
+        end: layout.site.end,
+        text:
+          this.hoveredControl === "site"
+            ? this.paintHover(layout.site.text)
+            : paintRole(theme, "brand", layout.site.text),
+      });
+    }
+    segments.push({
+      start: layout.settings.start,
+      end: layout.settings.end,
+      text:
+        this.hoveredControl === "settings"
+          ? this.paintHover(layout.settings.text)
+          : paintRole(theme, "brand", layout.settings.text),
+    });
+    segments.sort((a, b) => a.start - b.start);
+    for (const segment of segments) {
+      if (segment.start > cursor) {
+        row += onSurface(" ".repeat(segment.start - cursor));
+      }
+      row += onSurface(segment.text);
+      cursor = Math.max(cursor, segment.end);
+    }
+    if (cursor < this.width) {
+      row += onSurface(" ".repeat(this.width - cursor));
+    }
+    return row;
+  }
+
+  private ruleLine(width: number): string {
+    const dashes = "─".repeat(width);
+    const theme = this.activeTheme;
+    return theme.colored
+      ? `\x1b[2m${paintRole(theme, "border", dashes)}\x1b[22m`
+      : `\x1b[2m${dashes}\x1b[22m`;
   }
 
   private viewportContent(tab: Tab, firstRow: number): ScreenRow[] {
     const viewport = this.viewportRows();
     const indent = " ".repeat(MARGIN);
+    const theme = this.activeTheme;
+    if (this.modeValue === "settings") {
+      this.settingsOptionRows.clear();
+      const forced = theme.name === "mono" && this.themePreferenceValue !== "mono";
+      const lines = [
+        "Settings",
+        "",
+        `Theme: ${this.themePreferenceValue}${forced ? " (mono forced by NO_COLOR/TERM=dumb)" : ""}`,
+        "",
+        ...THEME_NAMES.map(
+          (name, index) =>
+            `${this.themePreferenceValue === name ? ">" : " "} ${index + 1}. ${name} — ${this.themeDescription(name)}`,
+        ),
+        "",
+        "Left/Right or Tab: cycle · 1-3: select · Esc closes",
+      ];
+      const rows: ScreenRow[] = [];
+      for (let index = 0; index < viewport && index < lines.length; index += 1) {
+        const line = lines[index] ?? "";
+        let styled = line;
+        if (theme.colored) {
+          if (index === 0) {
+            styled = `\x1b[1m${paintRole(theme, "brand", line)}\x1b[22m`;
+          } else if (index >= 4 && index <= 6) {
+            const name = THEME_NAMES[index - 4];
+            const role = name === this.themePreferenceValue ? "focus" : "secondary";
+            styled = paintRole(theme, role, line);
+          } else if (index === 2 || index === 8) {
+            styled = paintRole(theme, "secondary", line);
+          } else {
+            styled = paintRole(theme, "foreground", line);
+          }
+        }
+        const surface =
+          theme.roles.surfaceRaised.open.length > 0
+            ? paintRole(
+                theme,
+                "surfaceRaised",
+                `${styled}${" ".repeat(Math.max(0, this.contentWidth() - line.length))}`,
+              )
+            : styled;
+        rows.push({ text: lineIndent(indent, surface), image: null });
+        if (index >= 4 && index <= 6) {
+          const name = THEME_NAMES[index - 4];
+          if (name !== undefined) {
+            this.settingsOptionRows.set(CONTENT_ROW + index, name);
+          }
+        }
+      }
+      return rows;
+    }
     if (this.modeValue === "bookmarks") {
       const lines = [
         "Bookmarks (esc to close)",
@@ -1882,15 +2318,20 @@ export class App {
             `${index + 1}. ${stripControlChars(bookmark.title)} — ${stripControlChars(bookmark.url)}`,
         ),
       ];
-      return lines
-        .slice(0, viewport)
-        .map((text) => ({ text: lineIndent(indent, text), image: null }));
+      return lines.slice(0, viewport).map((text, index) => {
+        const styled = theme.colored
+          ? paintRole(theme, index === 0 ? "brand" : "foreground", text)
+          : text;
+        return { text: lineIndent(indent, styled), image: null };
+      });
     }
     if (this.modeValue === "help") {
-      return HELP_LINES.slice(0, viewport).map((text) => ({
-        text: lineIndent(indent, text),
-        image: null,
-      }));
+      return HELP_LINES.slice(0, viewport).map((text, index) => {
+        const styled = theme.colored
+          ? paintRole(theme, index === 0 ? "brand" : "foreground", text)
+          : text;
+        return { text: lineIndent(indent, styled), image: null };
+      });
     }
     const activeLine = tab.matches[tab.matchIndex];
     const rows: ScreenRow[] = [];
@@ -1903,7 +2344,7 @@ export class App {
       }
       if (line.style === "rule") {
         rows.push({
-          text: `${indent}\x1b[2m${"─".repeat(this.contentWidth())}\x1b[22m`,
+          text: `${indent}${this.ruleLine(this.contentWidth())}`,
           image: null,
         });
         continue;
@@ -1918,6 +2359,7 @@ export class App {
       const styled = renderLineWithHits(textForLine, {
         style: line.style,
         links: tab.links,
+        theme,
         ...(search === undefined ? {} : { search }),
         ...(selectionRange === undefined ? {} : { selection: selectionRange }),
         ...(tab.focusedLink === null ? {} : { focusedLink: tab.focusedLink }),
@@ -2005,11 +2447,20 @@ export class App {
     if (modal === null) {
       return rows;
     }
+    const theme = this.activeTheme;
     const modalAlt = stripControlChars(modal.alt);
     const title = ` ${modalAlt.length > 0 ? modalAlt : "image"} — Esc o click fuori per chiudere`;
-    rows[0] = { text: truncate(title, this.width), image: null };
+    const titleStyled = theme.colored
+      ? `\x1b[1m${paintRole(theme, "brand", title)}\x1b[22m`
+      : title;
+    rows[0] = {
+      text: theme.colored ? ansiTruncate(titleStyled, this.width) : truncate(title, this.width),
+      image: null,
+    };
+    const footer = ` ${stripControlChars(modal.url)}`;
+    const footerStyled = theme.colored ? paintRole(theme, "secondary", footer) : footer;
     rows[height - 1] = {
-      text: truncate(` ${stripControlChars(modal.url)}`, this.width),
+      text: theme.colored ? ansiTruncate(footerStyled, this.width) : truncate(footer, this.width),
       image: null,
     };
     if (modal.escape !== null && modal.fit !== null) {
@@ -2024,8 +2475,9 @@ export class App {
         this.protocolValue === "none"
           ? " Inline images are not supported by this terminal — Esc closes"
           : " Image could not be loaded — Esc closes";
+      const label = modal.failed ? failure : " Loading image…";
       rows[middle] = {
-        text: modal.failed ? failure : " Loading image…",
+        text: theme.colored ? paintRole(theme, modal.failed ? "error" : "secondary", label) : label,
         image: null,
       };
     }
@@ -2046,21 +2498,27 @@ export class App {
       { text: this.addressRow(tab), image: null },
       { text: "", image: null },
       {
-        text: this.tabBar.render(this.tabList, this.activeTabIndex, this.width, {
-          index: this.hoveredTabIndex,
-          close: this.hoveredClose,
-          plus: this.hoveredPlus,
-        }),
+        text: this.tabBar.render(
+          this.tabList,
+          this.activeTabIndex,
+          this.width,
+          {
+            index: this.hoveredTabIndex,
+            close: this.hoveredClose,
+            plus: this.hoveredPlus,
+          },
+          this.activeTheme,
+        ),
         image: null,
       },
-      { text: `\x1b[2m${"─".repeat(this.width)}\x1b[22m`, image: null },
+      { text: this.ruleLine(this.width), image: null },
     ];
     rows.push(...this.viewportContent(tab, CONTENT_ROW));
     while (rows.length < height - 2) {
       rows.push({ text: "", image: null });
     }
     this.applyScrollbar(rows);
-    rows.push({ text: `\x1b[2m${"─".repeat(this.width)}\x1b[22m`, image: null });
+    rows.push({ text: this.ruleLine(this.width), image: null });
     rows.push({ text: this.statusLine(), image: null });
     const finalRows = rows.slice(0, height);
     this.lastPlainRows = finalRows.map((row) => stripAnsiText(row.text));
