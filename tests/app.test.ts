@@ -1,13 +1,21 @@
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { defaultConfig } from "../src/config/config.js";
+import { defaultConfig, parseConfig, type ScrynetConfig } from "../src/config/config.js";
 import type { ExtractedPage } from "../src/extract/readability.js";
 import type { LoadedPage } from "../src/fetch/pipeline.js";
 import type { ImageProtocol } from "../src/render/images.js";
 import { encodePng } from "../src/render/images.js";
-import { loadBookmarks, loadHistory, loadSession } from "../src/state/state.js";
+import {
+  defaultSettings,
+  loadBookmarks,
+  loadHistory,
+  loadSession,
+  loadSettings,
+  saveSession,
+  saveSettings,
+} from "../src/state/state.js";
 import { App } from "../src/tui/app.js";
 
 function testPng(width = 64, height = 64): Uint8Array {
@@ -41,7 +49,8 @@ function makeApp(
     height?: number;
     clipboard?: (text: string) => void;
     clipboardReader?: () => void;
-    env?: { XDG_STATE_HOME: string };
+    env?: NodeJS.ProcessEnv & { XDG_STATE_HOME: string };
+    config?: ScrynetConfig;
   } = {},
 ) {
   const env = overrides.env ?? { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "scrynet-app-")) };
@@ -54,7 +63,7 @@ function makeApp(
     }));
   const writeExport = vi.fn((_markdown: string, title: string) => `/tmp/${title}.md`);
   const app = new App({
-    config: defaultConfig(),
+    config: overrides.config ?? defaultConfig(),
     env,
     home: "/home/u",
     width: overrides.width ?? 80,
@@ -2062,7 +2071,7 @@ describe("App settings and theme persistence", () => {
     expect(first.themePreference).toBe("ansi");
     const { statSync, readFileSync } = await import("node:fs");
     const file = join(env.XDG_STATE_HOME, "scrynet", "settings.json");
-    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ theme: "ansi" });
+    expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ theme: "ansi" });
     expect(statSync(file).mode & 0o777).toBe(0o600);
     const second = makeApp({ env }).app;
     expect(second.themePreference).toBe("ansi");
@@ -2089,5 +2098,355 @@ describe("App settings and theme persistence", () => {
       const rows = forced.render();
       expect(rows.map((row) => row.text).join("\n")).not.toMatch(COLOR_SGR);
     }
+  });
+});
+
+describe("Expanded settings overlay and live effects", () => {
+  const strip = (text: string) => text.replaceAll("\x1b", "").replace(/\[[0-9;]*m/g, "");
+  const colorSgr = () =>
+    new RegExp(`${String.fromCharCode(27)}\\[(?:3[0-7]|9[0-7]|38;|48;|39m|49m)[0-9;]*m`);
+
+  function openSettings(app: ReturnType<typeof makeApp>["app"]): void {
+    app.handleKeys("s");
+    expect(app.mode).toBe("settings");
+  }
+
+  function moveDown(app: ReturnType<typeof makeApp>["app"], count: number): void {
+    for (let index = 0; index < count; index += 1) {
+      app.handleKeys("\x1b[B");
+    }
+  }
+
+  it("renders sectioned rows with selection, values, descriptions and navigation/scroll", async () => {
+    const { app } = makeApp({ width: 80, height: 12 });
+    await app.openUrl("https://ex.com/a");
+    openSettings(app);
+    const first = app
+      .render()
+      .map((row) => strip(row.text))
+      .join("\n");
+    expect(first).toContain("Appearance");
+    expect(first).toContain("Theme: mono");
+    expect(first).toContain("stop marquee, spinner and splash animation");
+    expect(app.render().some((row) => row.text.includes("\x1b[1;7m"))).toBe(true);
+    moveDown(app, 3);
+    expect(
+      strip(
+        app
+          .render()
+          .map((row) => row.text)
+          .join("\n"),
+      ),
+    ).toContain("Images: auto");
+    app.handleKeys("\x1b[6~"); // PgDn
+    app.handleKeys("\x1b[F"); // End
+    const endView = strip(
+      app
+        .render()
+        .map((row) => row.text)
+        .join("\n"),
+    );
+    expect(endView).toContain("Reset settings");
+    expect(endView).toContain("remove settings file and restore defaults");
+    app.handleKeys("\x1b[H"); // Home
+    expect(
+      strip(
+        app
+          .render()
+          .map((row) => row.text)
+          .join("\n"),
+      ),
+    ).toContain("Theme: mono");
+    // mouse select Images row (cycle auto -> off)
+    moveDown(app, 3);
+    const rows = app.render();
+    const imageRow = rows.findIndex((row) => strip(row.text).includes("Images:"));
+    expect(imageRow).toBeGreaterThanOrEqual(4);
+    app.handleKeys(`\x1b[<0;4;${imageRow + 1}M\x1b[<0;4;${imageRow + 1}m`);
+    expect(app.settings.images).toBe("off");
+    app.handleKeys("\x1b");
+    expect(app.mode).toBe("normal");
+  });
+
+  it("line width changes content measure and reflows immediately", async () => {
+    const { app } = makeApp({
+      width: 130,
+      height: 20,
+      loadPageImpl: async (url) => ({
+        url,
+        article: article({ html: `<p>${"long content words ".repeat(50)}</p>`, text: "x" }),
+        usedHeadless: false,
+      }),
+    });
+    await app.openUrl("https://ex.com/a");
+    const beforeMax = Math.max(...app.activeTab.doc.map((line) => line.text.length));
+    expect(beforeMax).toBeLessThanOrEqual(88);
+    openSettings(app);
+    moveDown(app, 1); // Line width
+    app.handleKeys("\x1b[C"); // 88 -> 120
+    expect(app.settings.lineWidth).toBe(120);
+    const after = app.activeTab.doc.map((line) => line.text.length);
+    expect(Math.max(...after)).toBeGreaterThan(88);
+    expect(Math.max(...after)).toBeLessThanOrEqual(120);
+    app.handleKeys("\x1b[C"); // 120 -> full
+    expect(app.settings.lineWidth).toBe("full");
+  });
+
+  it("images off skips fetch and rendering and keeps placeholders", async () => {
+    const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "scrynet-img-off-")) };
+    saveSettings({ ...defaultSettings(), images: "off" }, env, "/home/u");
+    const fetchImage = vi.fn(async () => testPng());
+    const { app } = makeApp({
+      env,
+      protocol: "kitty",
+      width: 80,
+      height: 20,
+      fetchImageImpl: fetchImage as unknown as (url: string) => Promise<Uint8Array>,
+      loadPageImpl: async (url) => ({
+        url,
+        article: article({
+          html: '<p><img src="https://ex.com/i.png" alt="pic"></p><p>text</p>',
+          text: "text",
+          images: [{ index: 1, alt: "pic", url: "https://ex.com/i.png" }],
+        }),
+        usedHeadless: false,
+      }),
+    });
+    await app.openUrl("https://ex.com/a");
+    await app.loadVisibleImages();
+    expect(fetchImage).not.toHaveBeenCalled();
+    const rendered = app.render();
+    expect(rendered.some((row) => row.image !== null)).toBe(false);
+    expect(rendered.some((row) => strip(row.text).includes("[image: pic]"))).toBe(true);
+    expect(app.activeTab.doc.some((line) => line.style === "image")).toBe(true);
+  });
+
+  it("reduced motion disables marquee and spinner animation", async () => {
+    const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "scrynet-motion-")) };
+    saveSettings({ ...defaultSettings(), reducedMotion: true }, env, "/home/u");
+    const deferred: { resolve: (page: LoadedPage) => void } = { resolve: () => {} };
+    const { app } = makeApp({
+      env,
+      width: 40,
+      height: 20,
+      loadPageImpl: async () =>
+        new Promise<LoadedPage>((resolve) => {
+          deferred.resolve = resolve;
+        }),
+    });
+    const pending = app.openUrl("https://ex.com/slow");
+    expect(app.reducedMotion).toBe(true);
+    const first = strip(app.render()[2]?.text ?? "");
+    expect(first).toContain("⠋");
+    app.tickSpinner();
+    const second = strip(app.render()[2]?.text ?? "");
+    expect(second).toContain("⠋");
+    expect(app.advanceMarquee()).toBe(false);
+    expect(app.tickMarquee(1000)).toBe(false);
+    deferred.resolve({
+      url: "https://ex.com/slow",
+      article: article({ title: "A long title ".repeat(10) }),
+      usedHeadless: false,
+    });
+    await pending;
+  });
+
+  it("startPage opens on new tab and restoreSession false is persisted", async () => {
+    const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "scrynet-start-")) };
+    saveSettings(
+      { ...defaultSettings(), startPage: "https://start.example/home", restoreSession: false },
+      env,
+      "/home/u",
+    );
+    const loads: string[] = [];
+    const { app } = makeApp({
+      env,
+      loadPageImpl: async (url) => {
+        loads.push(url);
+        return { url, article: article({ title: `T ${url}` }), usedHeadless: false };
+      },
+    });
+    expect(app.settings.startPage).toBe("https://start.example/home");
+    expect(app.settings.restoreSession).toBe(false);
+    app.handleKeys("t");
+    await app.settle();
+    expect(loads).toContain("https://start.example/home");
+    expect(app.activeTab.url).toBe("https://start.example/home");
+    expect(app.tabs).toHaveLength(2);
+  });
+
+  it("uses duckduckgo, google and none search engines for non-URL address input", async () => {
+    const loads: string[] = [];
+    const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "scrynet-search-")) };
+    const { app } = makeApp({
+      env,
+      loadPageImpl: async (url) => {
+        loads.push(url);
+        return { url, article: article({ title: "S" }), usedHeadless: false };
+      },
+    });
+    app.handleKeys("ohello world\r");
+    await app.settle();
+    expect(loads.at(-1)).toBe("https://duckduckgo.com/?q=hello%20world");
+    app.handleKeys("s");
+    moveDown(app, 6); // Search engine
+    app.handleKeys("\x1b[C"); // duckduckgo -> google
+    app.handleKeys("\x1b");
+    app.handleKeys("ohello world\r");
+    await app.settle();
+    expect(loads.at(-1)).toBe("https://www.google.com/search?q=hello%20world");
+    app.handleKeys("s");
+    moveDown(app, 6);
+    app.handleKeys("\x1b[C"); // google -> none
+    app.handleKeys("\x1b");
+    const count = loads.length;
+    app.handleKeys("ojust words\r");
+    await app.settle();
+    expect(loads).toHaveLength(count);
+    expect(app.status).toContain("Not a URL");
+  });
+
+  it("network settings override effective config live and on reload", async () => {
+    const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "scrynet-network-")) };
+    const configs: ScrynetConfig[] = [];
+    const make = () =>
+      makeApp({
+        env,
+        loadPageImpl: async (url, config) => {
+          configs.push(config as ScrynetConfig);
+          return { url, article: article({ title: "N" }), usedHeadless: false };
+        },
+      }).app;
+    const app = make();
+    await app.openUrl("https://ex.com/a");
+    expect(configs.at(-1)?.fetch.timeoutMs).toBe(15000);
+    openSettings(app);
+    moveDown(app, 7); // Headless
+    app.handleKeys(" "); // off
+    moveDown(app, 1); // Reader mirror
+    app.handleKeys(" ");
+    moveDown(app, 1); // Timeout 15s -> 30s
+    app.handleKeys("\x1b[C");
+    moveDown(app, 1); // Rate limit 1s -> off
+    app.handleKeys("\x1b[C");
+    moveDown(app, 1); // Cache TTL 1h -> 24h
+    app.handleKeys("\x1b[C");
+    expect(app.settings).toMatchObject({
+      headless: false,
+      mirror: false,
+      timeoutPreset: "30s",
+      rateLimitPreset: "off",
+      cacheTtlPreset: "24h",
+    });
+    app.handleKeys("\x1b");
+    await app.openUrl("https://ex.com/b");
+    expect(configs.at(-1)).toMatchObject({
+      headless: { enabled: false },
+      mirror: { enabled: false },
+      fetch: { timeoutMs: 30000, rateLimitPerHostMs: 0, cacheTtlSeconds: 86400 },
+    });
+    const reloaded = make();
+    await reloaded.openUrl("https://ex.com/c");
+    expect(configs.at(-1)).toMatchObject({
+      headless: { enabled: false },
+      mirror: { enabled: false },
+      fetch: { timeoutMs: 30000, rateLimitPerHostMs: 0, cacheTtlSeconds: 86400 },
+    });
+  });
+
+  it("seeds settings from config.json defaults when settings file is absent", async () => {
+    const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "scrynet-cfg-seed-")) };
+    const config = parseConfig({
+      fetch: { timeoutMs: 5000, rateLimitPerHostMs: 250, cacheTtlSeconds: 900 },
+      headless: { enabled: false },
+      mirror: { enabled: false },
+    });
+    const { app } = makeApp({ env, config });
+    expect(app.settings).toMatchObject({
+      headless: false,
+      mirror: false,
+      timeoutPreset: "5s",
+      rateLimitPreset: "250ms",
+      cacheTtlPreset: "15m",
+    });
+  });
+
+  it("data actions clear cache, history, bookmarks, session and reset settings", async () => {
+    const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "scrynet-data-")) };
+    const { app } = makeApp({
+      env,
+      loadPageImpl: async (url) => ({
+        url,
+        article: article({ title: "Data Page" }),
+        usedHeadless: false,
+      }),
+    });
+    await app.openUrl("https://ex.com/a");
+    app.handleKeys("m");
+    saveSession(
+      {
+        tabs: [
+          {
+            url: "https://ex.com/a",
+            title: "Data Page",
+            history: ["https://ex.com/a"],
+            historyIndex: 0,
+            scroll: 0,
+          },
+        ],
+        active: 0,
+      },
+      env,
+      "/home/u",
+    );
+    const cacheDir = join(env.XDG_STATE_HOME, "scrynet", "cache");
+    mkdirSync(cacheDir, { recursive: true });
+    writeFileSync(join(cacheDir, "cached.json"), "{}");
+    app.handleKeys("s");
+    moveDown(app, 12); // Clear cache
+    app.handleKeys(" "); // activate
+    expect(existsSync(cacheDir)).toBe(false);
+    expect(app.status).toContain("Cache cleared");
+    moveDown(app, 1); // Clear history
+    app.handleKeys(" ");
+    expect(loadHistory(env, "/home/u")).toEqual([]);
+    expect(app.status).toContain("History cleared");
+    moveDown(app, 1); // Clear bookmarks
+    app.handleKeys(" ");
+    expect(loadBookmarks(env, "/home/u")).toEqual([]);
+    expect(app.status).toContain("Bookmarks cleared");
+    moveDown(app, 1); // Clear session
+    app.handleKeys(" ");
+    expect(loadSession(env, "/home/u")).toEqual({ tabs: [], active: 0 });
+    expect(app.tabs).toHaveLength(1);
+    expect(app.activeTab.url).toBe("");
+    expect(app.status).toContain("Session cleared");
+    moveDown(app, 1); // Reset settings
+    app.handleKeys(" ");
+    expect(existsSync(join(env.XDG_STATE_HOME, "scrynet", "settings.json"))).toBe(false);
+    expect(app.settings.theme).toBe("mono");
+    expect(app.settings.lineWidth).toBe(88);
+    expect(app.status).toContain("Settings reset");
+  });
+
+  it("edits startPage in the settings overlay and supports NO_COLOR mono", async () => {
+    const env = {
+      XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "scrynet-start-edit-")),
+      NO_COLOR: "1",
+    };
+    saveSettings({ ...defaultSettings(), theme: "brand" }, env, "/home/u");
+    const { app } = makeApp({ env });
+    expect(app.theme).toBe("mono");
+    openSettings(app);
+    moveDown(app, 5); // Start page
+    app.handleKeys("\r"); // edit
+    app.handleKeys("ex.org/start\r");
+    expect(app.settings.startPage).toBe("https://ex.org/start");
+    const rows = app
+      .render()
+      .map((row) => row.text)
+      .join("\n");
+    expect(rows).not.toMatch(colorSgr());
+    expect(rows).toContain("Start page: https://ex.org/start");
   });
 });

@@ -1,6 +1,7 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { defaultConfig, type ScrynetConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
 import { stripControlChars } from "../sanitize.js";
 import { isThemeName, type ThemeName } from "../theme.js";
@@ -232,22 +233,159 @@ export function saveSession(
   saveState(env, home, "session.json", safe);
 }
 
+export const LINE_WIDTH_CHOICES = [60, 72, 88, 120, "full"] as const;
+export type LineWidthSetting = (typeof LINE_WIDTH_CHOICES)[number];
+export const IMAGE_CHOICES = ["auto", "off"] as const;
+export type ImageSetting = (typeof IMAGE_CHOICES)[number];
+export const SEARCH_ENGINE_CHOICES = ["duckduckgo", "google", "none"] as const;
+export type SearchEngineSetting = (typeof SEARCH_ENGINE_CHOICES)[number];
+export const TIMEOUT_CHOICES = ["5s", "10s", "15s", "30s"] as const;
+export type TimeoutPreset = (typeof TIMEOUT_CHOICES)[number];
+export const RATE_LIMIT_CHOICES = ["off", "250ms", "500ms", "1s"] as const;
+export type RateLimitPreset = (typeof RATE_LIMIT_CHOICES)[number];
+export const CACHE_TTL_CHOICES = ["off", "15m", "1h", "24h"] as const;
+export type CacheTtlPreset = (typeof CACHE_TTL_CHOICES)[number];
+
+export const TIMEOUT_MS: Record<TimeoutPreset, number> = {
+  "5s": 5000,
+  "10s": 10000,
+  "15s": 15000,
+  "30s": 30000,
+};
+export const RATE_LIMIT_MS: Record<RateLimitPreset, number> = {
+  off: 0,
+  "250ms": 250,
+  "500ms": 500,
+  "1s": 1000,
+};
+export const CACHE_TTL_SECONDS: Record<CacheTtlPreset, number> = {
+  off: 0,
+  "15m": 900,
+  "1h": 3600,
+  "24h": 86400,
+};
+
 export interface SettingsState {
   readonly theme: ThemeName;
+  readonly lineWidth: LineWidthSetting;
+  readonly reducedMotion: boolean;
+  readonly images: ImageSetting;
+  readonly restoreSession: boolean;
+  readonly startPage: string;
+  readonly searchEngine: SearchEngineSetting;
+  readonly headless: boolean;
+  readonly mirror: boolean;
+  readonly timeoutPreset: TimeoutPreset;
+  readonly rateLimitPreset: RateLimitPreset;
+  readonly cacheTtlPreset: CacheTtlPreset;
 }
 
-function parseSettings(raw: unknown): SettingsState {
-  if (!isRecord(raw) || !isThemeName(raw.theme)) {
-    return { theme: "mono" };
+function nearestChoice<T extends string | number>(
+  value: number,
+  choices: readonly T[],
+  numeric: (choice: T) => number,
+): T {
+  let best = choices[0];
+  let bestDistance = Number.POSITIVE_INFINITY;
+  for (const choice of choices) {
+    const distance = Math.abs(numeric(choice) - value);
+    if (distance < bestDistance) {
+      best = choice;
+      bestDistance = distance;
+    }
   }
-  return { theme: raw.theme };
+  if (best === undefined) {
+    throw new Error("Empty settings choices");
+  }
+  return best;
+}
+
+function timeoutPresetFor(ms: number): TimeoutPreset {
+  return nearestChoice(ms, TIMEOUT_CHOICES, (choice) => TIMEOUT_MS[choice]);
+}
+
+function rateLimitPresetFor(ms: number): RateLimitPreset {
+  return nearestChoice(ms, RATE_LIMIT_CHOICES, (choice) => RATE_LIMIT_MS[choice]);
+}
+
+function cacheTtlPresetFor(seconds: number): CacheTtlPreset {
+  return nearestChoice(seconds, CACHE_TTL_CHOICES, (choice) => CACHE_TTL_SECONDS[choice]);
+}
+
+function normalizeStartPage(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.toLowerCase() === "blank") {
+    return "blank";
+  }
+  try {
+    const candidate = /^[a-z][a-z0-9+.-]*:/i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return "blank";
+    }
+    return parsed.href;
+  } catch {
+    return "blank";
+  }
+}
+
+export function defaultSettings(config: ScrynetConfig = defaultConfig()): SettingsState {
+  return {
+    theme: "mono",
+    lineWidth: 88,
+    reducedMotion: false,
+    images: "auto",
+    restoreSession: true,
+    startPage: "blank",
+    searchEngine: "duckduckgo",
+    headless: config.headless.enabled,
+    mirror: config.mirror.enabled,
+    timeoutPreset: timeoutPresetFor(config.fetch.timeoutMs),
+    rateLimitPreset: rateLimitPresetFor(config.fetch.rateLimitPerHostMs),
+    cacheTtlPreset: cacheTtlPresetFor(config.fetch.cacheTtlSeconds),
+  };
+}
+
+function oneOf<T extends string | number>(value: unknown, choices: readonly T[], fallback: T): T {
+  if ((choices as readonly unknown[]).includes(value)) {
+    return value as T;
+  }
+  return fallback;
+}
+
+function parseSettings(raw: unknown, config: ScrynetConfig): SettingsState {
+  const base = defaultSettings(config);
+  if (!isRecord(raw)) {
+    return base;
+  }
+  return {
+    theme: isThemeName(raw.theme) ? raw.theme : base.theme,
+    lineWidth: oneOf(raw.lineWidth, LINE_WIDTH_CHOICES, base.lineWidth),
+    reducedMotion: typeof raw.reducedMotion === "boolean" ? raw.reducedMotion : base.reducedMotion,
+    images: oneOf(raw.images, IMAGE_CHOICES, base.images),
+    restoreSession:
+      typeof raw.restoreSession === "boolean" ? raw.restoreSession : base.restoreSession,
+    startPage:
+      typeof raw.startPage === "string" ? normalizeStartPage(raw.startPage) : base.startPage,
+    searchEngine: oneOf(raw.searchEngine, SEARCH_ENGINE_CHOICES, base.searchEngine),
+    headless: typeof raw.headless === "boolean" ? raw.headless : base.headless,
+    mirror: typeof raw.mirror === "boolean" ? raw.mirror : base.mirror,
+    timeoutPreset: oneOf(raw.timeoutPreset, TIMEOUT_CHOICES, base.timeoutPreset),
+    rateLimitPreset: oneOf(raw.rateLimitPreset, RATE_LIMIT_CHOICES, base.rateLimitPreset),
+    cacheTtlPreset: oneOf(raw.cacheTtlPreset, CACHE_TTL_CHOICES, base.cacheTtlPreset),
+  };
 }
 
 export function loadSettings(
   env: NodeJS.ProcessEnv = process.env,
   home: string = homedir(),
+  config: ScrynetConfig = defaultConfig(),
 ): SettingsState {
-  return loadState(env, home, "settings.json", parseSettings);
+  return loadState(env, home, "settings.json", (raw) => parseSettings(raw, config));
+}
+
+export function normalizeSettings(settings: SettingsState): SettingsState {
+  return parseSettings(settings, defaultConfig());
 }
 
 export function saveSettings(
@@ -255,5 +393,54 @@ export function saveSettings(
   env: NodeJS.ProcessEnv = process.env,
   home: string = homedir(),
 ): void {
-  saveState(env, home, "settings.json", { theme: settings.theme });
+  const safe = normalizeSettings(settings);
+  saveState(env, home, "settings.json", safe);
+}
+
+/** Merge settings overrides over the base config for live/reloaded behaviour. */
+export function effectiveConfig(base: ScrynetConfig, settings: SettingsState): ScrynetConfig {
+  return {
+    ...base,
+    fetch: {
+      ...base.fetch,
+      timeoutMs: TIMEOUT_MS[settings.timeoutPreset],
+      rateLimitPerHostMs: RATE_LIMIT_MS[settings.rateLimitPreset],
+      cacheTtlSeconds: CACHE_TTL_SECONDS[settings.cacheTtlPreset],
+    },
+    headless: { ...base.headless, enabled: settings.headless },
+    mirror: { ...base.mirror, enabled: settings.mirror },
+  };
+}
+
+function clearStateFile(env: NodeJS.ProcessEnv, home: string, filename: string): void {
+  const file = stateFile(env, home, filename);
+  try {
+    if (existsSync(file)) {
+      unlinkSync(file);
+    }
+  } catch {
+    // Best effort removal.
+  }
+}
+
+export function clearHistory(env: NodeJS.ProcessEnv = process.env, home: string = homedir()): void {
+  clearStateFile(env, home, "history.json");
+}
+
+export function clearBookmarks(
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): void {
+  clearStateFile(env, home, "bookmarks.json");
+}
+
+export function clearSession(env: NodeJS.ProcessEnv = process.env, home: string = homedir()): void {
+  clearStateFile(env, home, "session.json");
+}
+
+export function clearSettings(
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): void {
+  clearStateFile(env, home, "settings.json");
 }

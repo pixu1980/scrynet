@@ -24,6 +24,7 @@ export interface StartupOptions {
   readonly now?: () => number;
   readonly sleep?: (ms: number) => Promise<void>;
   readonly minVisibleMs?: number;
+  readonly reducedMotion?: boolean;
 }
 
 interface TaskStatus {
@@ -158,6 +159,7 @@ export async function runStartupSplash(options: StartupOptions): Promise<unknown
   const tty = output.isTTY === true;
   const color = supportsColor(env, tty);
   const minMs = options.minVisibleMs ?? MIN_SPLASH_MS;
+  const reducedMotion = options.reducedMotion === true;
   const statuses: TaskStatus[] = options.tasks.map((task) => ({
     label: task.label,
     state: "pending",
@@ -171,11 +173,15 @@ export async function runStartupSplash(options: StartupOptions): Promise<unknown
     if (!tty) {
       return;
     }
-    const revealed = failed ? statuses.length : visibleTaskCount(elapsed, statuses.length, minMs);
+    const revealed =
+      failed || reducedMotion ? statuses.length : visibleTaskCount(elapsed, statuses.length, minMs);
     const lines = splashLines(columns, rows, statuses, color, revealed);
     output.write(`\x1b[H${lines.join("\r\n")}`);
   };
   const updateSpinners = (elapsed: number) => {
+    if (reducedMotion) {
+      return;
+    }
     const spinner = SPINNER[Math.floor(elapsed / ANIMATION_TICK_MS) % SPINNER.length] ?? "|";
     for (let index = 0; index < statuses.length; index += 1) {
       const status = statuses[index];

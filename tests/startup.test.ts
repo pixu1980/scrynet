@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { BRAND } from "../src/brand.js";
 import { runCli } from "../src/index.js";
+import { defaultSettings, saveSession, saveSettings } from "../src/state/state.js";
+import type { App } from "../src/tui/app.js";
 import {
   brandWordmark,
   MIN_SPLASH_MS,
@@ -328,6 +330,98 @@ describe("CLI TUI splash integration", () => {
   });
 });
 
+describe("CLI settings startup integration", () => {
+  function baseDeps() {
+    const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "scrynet-start-settings-")) };
+    const startup = captureOutput(80, 24);
+    const clock = { value: 0 };
+    return {
+      env,
+      startup,
+      deps: {
+        env,
+        home: "/home/u",
+        isTTY: true,
+        startupOutput: startup,
+        now: () => clock.value,
+        sleep: async (ms: number) => {
+          clock.value += ms;
+        },
+        loadPageImpl: vi.fn(async (url: string) => ({
+          url,
+          article: { title: "T", html: "<p>x</p>", text: "x", links: [], images: [] },
+          usedHeadless: false,
+        })),
+        write: () => {},
+        writeError: () => {},
+        runTerminalImpl: async (_app: App) => {},
+      },
+    };
+  }
+
+  it("does not restore saved tabs when restoreSession is false", async () => {
+    const run = baseDeps();
+    saveSession(
+      {
+        tabs: [
+          {
+            url: "https://saved.example/x",
+            title: "Saved",
+            history: ["https://saved.example/x"],
+            historyIndex: 0,
+            scroll: 0,
+          },
+        ],
+        active: 0,
+      },
+      run.env,
+      "/home/u",
+    );
+    saveSettings({ ...defaultSettings(), restoreSession: false }, run.env, "/home/u");
+    const seen: { url: string; mode: string }[] = [];
+    run.deps.runTerminalImpl = async (app) => {
+      seen.push({ url: app.activeTab.url, mode: app.mode });
+    };
+    expect(await runCli([], run.deps)).toBe(0);
+    expect(run.deps.loadPageImpl).not.toHaveBeenCalled();
+    expect(seen[0]?.url).toBe("");
+    expect(seen[0]?.mode).toBe("address");
+  });
+
+  it("opens startPage on startup when there is no session to restore", async () => {
+    const run = baseDeps();
+    saveSettings(
+      {
+        ...defaultSettings(),
+        restoreSession: false,
+        startPage: "https://start.example/home",
+      },
+      run.env,
+      "/home/u",
+    );
+    let activeUrl = "";
+    run.deps.runTerminalImpl = async (app) => {
+      activeUrl = app.activeTab.url;
+    };
+    expect(await runCli([], run.deps)).toBe(0);
+    expect(run.deps.loadPageImpl).toHaveBeenCalledWith(
+      "https://start.example/home",
+      expect.anything(),
+    );
+    expect(activeUrl).toBe("https://start.example/home");
+  });
+
+  it("reduces splash motion from persisted settings", async () => {
+    const run = baseDeps();
+    saveSettings({ ...defaultSettings(), reducedMotion: true }, run.env, "/home/u");
+    expect(await runCli(["https://ex.com/a"], run.deps)).toBe(0);
+    const frame = run.startup.chunks.find((chunk) => chunk.startsWith("\x1b[H"));
+    expect(frame).toContain("Load configuration");
+    expect(frame).toContain("Restore session");
+    expect(frame).toContain("Fetch initial page");
+  });
+});
+
 describe("centered TUI loading layout", () => {
   const statuses = [{ label: "Load configuration", state: "ok" as const, spinner: "|" }];
 
@@ -386,5 +480,39 @@ describe("centered TUI loading layout", () => {
       expect(line.length).toBeLessThanOrEqual(20);
     }
     expect(lines.join("\n")).toContain("SCRYNET");
+  });
+});
+
+describe("reduced motion startup splash", () => {
+  it("shows all tasks at first paint with a static spinner", async () => {
+    const output = captureOutput(80, 24);
+    let clock = 0;
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await runStartupSplash({
+      output,
+      env: {},
+      reducedMotion: true,
+      now: () => clock,
+      sleep: async (ms: number) => {
+        clock += ms;
+        if (clock >= MIN_SPLASH_MS) {
+          release?.();
+        }
+      },
+      tasks: [
+        { label: "Load configuration", run: () => gate },
+        { label: "Restore session", run: () => {} },
+        { label: "Fetch initial page", run: () => {} },
+      ],
+    });
+    const frames = output.chunks.filter((chunk) => chunk.startsWith("\x1b[H"));
+    expect(frames[0]).toContain("Load configuration");
+    expect(frames[0]).toContain("Restore session");
+    expect(frames[0]).toContain("Fetch initial page");
+    expect(frames.join("\n")).not.toContain("[/]");
+    expect(frames.join("\n")).toContain("[|] Load configuration");
   });
 });

@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  rmSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -102,5 +103,14 @@ export function writeCache(baseDir: string, entry: CachedPage, ttlSeconds = 0): 
     } catch {
       // Ignore corrupt cache files during pruning.
     }
+  }
+}
+
+/** Remove all cached pages from the XDG state cache directory. */
+export function clearCache(baseDir: string): void {
+  try {
+    rmSync(join(baseDir, "cache"), { recursive: true, force: true });
+  } catch {
+    // Best effort removal.
   }
 }

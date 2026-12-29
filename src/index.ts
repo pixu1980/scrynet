@@ -6,7 +6,7 @@ import { loadConfig, type ScrynetConfig } from "./config/config.js";
 import { type LoadedPage, loadPage } from "./fetch/pipeline.js";
 import { detectImageProtocol, wrapTmuxPassthrough } from "./render/images.js";
 import { articleToMarkdown } from "./render/markdown.js";
-import { loadSession, type SessionState } from "./state/state.js";
+import { effectiveConfig, loadSession, loadSettings, type SessionState } from "./state/state.js";
 import { App } from "./tui/app.js";
 import { runStartupSplash, type StartupOutput } from "./tui/startup.js";
 import { runTerminal, terminalSize } from "./tui/terminal.js";
@@ -46,7 +46,7 @@ Options:
 TUI keys:
   o open · / search (n/N next) · j/k d/u g/G scroll · b/f back/forward
   m bookmark · v bookmarks · t new tab · w close tab · ]/[ switch tab
-  E export markdown · 1-9 follow link · ? help · q quit
+  s settings · E export markdown · 1-9 follow link · ? help · q quit
 `;
 
 /** Parse process arguments; throws on unknown or incomplete options. */
@@ -115,7 +115,8 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
   if (args.exportUrl !== null) {
     try {
       const config = loadConfig(env, home);
-      const page = await loadPageImpl(args.exportUrl, config);
+      const settings = loadSettings(env, home, config);
+      const page = await loadPageImpl(args.exportUrl, effectiveConfig(config, settings));
       if (page.warning !== undefined) {
         writeError(`scrynet: warning: ${page.warning}\n`);
       }
@@ -139,6 +140,13 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
   let config: ScrynetConfig | null = null;
   let app: App | null = null;
   let session: SessionState = { tabs: [], active: 0 };
+  let startupReducedMotion = false;
+  try {
+    const startupConfig = loadConfig(env, home);
+    startupReducedMotion = loadSettings(env, home, startupConfig).reducedMotion;
+  } catch {
+    startupReducedMotion = false;
+  }
 
   await runStartupSplash({
     output: deps.startupOutput ?? process.stdout,
@@ -151,6 +159,7 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
           setTimeout(resolveSleep, ms);
         })),
     ...(deps.minStartupMs === undefined ? {} : { minVisibleMs: deps.minStartupMs }),
+    reducedMotion: startupReducedMotion,
     tasks: [
       {
         label: "Load configuration",
@@ -187,8 +196,10 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
             },
           });
           if (args.url === null) {
-            session = loadSession(env, home);
-            if (session.tabs.length === 0) {
+            if (app.settings.restoreSession) {
+              session = loadSession(env, home);
+            }
+            if (session.tabs.length === 0 && app.settings.startPage === "blank") {
               app.handleKeys("o");
             }
           }
@@ -205,6 +216,8 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
             await app.openUrl(args.url);
           } else if (session.tabs.length > 0) {
             await app.restoreSession(session);
+          } else if (app.settings.startPage !== "blank") {
+            await app.openUrl(app.settings.startPage);
           }
         },
       },

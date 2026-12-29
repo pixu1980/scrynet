@@ -1,6 +1,8 @@
 import { homedir } from "node:os";
 import type { ScrynetConfig } from "../config/config.js";
+import { resolveStateDir } from "../config/paths.js";
 import type { PageImage, PageLink } from "../extract/readability.js";
+import { clearCache } from "../fetch/cache.js";
 import { fetchImage } from "../fetch/image.js";
 import { type LoadedPage, loadPage, type PageSource } from "../fetch/pipeline.js";
 import { sanitizeUrl } from "../fetch/url.js";
@@ -30,22 +32,50 @@ import { stripControlChars } from "../sanitize.js";
 import {
   appendHistory,
   type Bookmark,
+  CACHE_TTL_CHOICES,
+  type CacheTtlPreset,
+  clearBookmarks,
+  clearHistory,
+  clearSession,
+  clearSettings,
+  defaultSettings,
+  effectiveConfig,
   type HistoryEntry,
+  IMAGE_CHOICES,
+  type ImageSetting,
+  LINE_WIDTH_CHOICES,
+  type LineWidthSetting,
   loadBookmarks,
   loadHistory,
   loadSettings,
+  normalizeSettings,
+  RATE_LIMIT_CHOICES,
+  type RateLimitPreset,
+  SEARCH_ENGINE_CHOICES,
+  type SearchEngineSetting,
   type SessionState,
   type SessionTab,
+  type SettingsState,
   saveBookmarks,
   saveHistory,
   saveSession,
   saveSettings,
+  TIMEOUT_CHOICES,
+  type TimeoutPreset,
   toggleBookmark,
 } from "../state/state.js";
 import { paintRole, resolveTheme, THEME_NAMES, type Theme, type ThemeName } from "../theme.js";
 import { defaultWriteExport } from "./export.js";
 import type { Key, MouseKey } from "./keys.js";
 import { parseKeys } from "./keys.js";
+import {
+  cycleChoice,
+  renderSettingsRows,
+  type SettingId,
+  type SettingRow,
+  settingsRows,
+  themeChoices,
+} from "./settings.js";
 import { TabBar } from "./tabbar.js";
 import {
   ansiTruncate,
@@ -58,13 +88,9 @@ import {
 
 export type AppMode = "normal" | "address" | "search" | "bookmarks" | "help" | "image" | "settings";
 
-export interface ScreenRow {
-  readonly text: string;
-  readonly image: string | null;
-  readonly col?: number;
-  readonly bar?: string;
-  readonly overlay?: boolean;
-}
+import type { ScreenRow } from "./screen.js";
+
+export type { ScreenRow } from "./screen.js";
 
 interface ModalState {
   readonly url: string;
@@ -220,7 +246,6 @@ export interface AppOptions {
 }
 
 const MARGIN = 2;
-const MAX_CONTENT_WIDTH = 88;
 const NAV_BUTTON_WIDTH = 4;
 const NAV_BACK_START = 0;
 const NAV_FORWARD_START = NAV_BACK_START + NAV_BUTTON_WIDTH;
@@ -245,7 +270,8 @@ const HELP_LINES = [
   "b/f          back / forward",
   "m            toggle bookmark",
   "v            bookmarks list",
-  "s            settings / theme (top-right ⚙ icon)",
+  "s            settings: appearance, content, network, data (top-right ⚙)",
+  "↑↓ PgUp/PgDn  settings rows · ←→ change · Enter/Space activate · Esc close",
   "⌂            site root (click home icon or site name)",
   "E            export markdown to file",
   "Tab/S-Tab    focus next / previous link",
@@ -310,7 +336,6 @@ function blankTab(): Tab {
 }
 
 export class App {
-  private readonly config: ScrynetConfig;
   private readonly env: NodeJS.ProcessEnv;
   private readonly home: string;
   private width: number;
@@ -354,17 +379,25 @@ export class App {
   private hoveredClose = false;
   private hoveredPlus = false;
   private hoveredControl: ToolbarControl | null = null;
-  private themePreferenceValue: ThemeName;
-  private readonly settingsOptionRows = new Map<number, ThemeName>();
+  private readonly baseConfig: ScrynetConfig;
+  private config: ScrynetConfig;
+  private settingsValue: SettingsState;
+  private settingsSelected = 0;
+  private settingsScroll = 0;
+  private settingsEditing = false;
+  private settingsEditValue = "";
+  private readonly settingsRowActions = new Map<number, SettingId>();
   private readonly imageBoxes = new Map<string, ImageBox>();
   private modal: ModalState | null = null;
   private addressSelectAll = false;
   private lastUrlClick: { readonly time: number; readonly column: number } | null = null;
 
   constructor(options: AppOptions) {
-    this.config = options.config;
+    this.baseConfig = options.config;
     this.env = options.env ?? process.env;
     this.home = options.home ?? homedir();
+    this.settingsValue = loadSettings(this.env, this.home, this.baseConfig);
+    this.config = effectiveConfig(this.baseConfig, this.settingsValue);
     this.width = Math.max(20, options.width ?? 80);
     this.height = Math.max(4, options.height ?? 24);
     this.loadPageImpl = options.loadPageImpl ?? ((url, config) => loadPage(url, config));
@@ -374,7 +407,6 @@ export class App {
     this.writeExport = options.writeExport ?? defaultWriteExport;
     this.clipboard = options.clipboard ?? (() => {});
     this.clipboardReader = options.clipboardReader ?? (() => {});
-    this.themePreferenceValue = loadSettings(this.env, this.home).theme;
     this.bookmarks = loadBookmarks(this.env, this.home);
     this.historyEntries = loadHistory(this.env, this.home);
   }
@@ -401,11 +433,23 @@ export class App {
   }
 
   get themePreference(): ThemeName {
-    return this.themePreferenceValue;
+    return this.settingsValue.theme;
+  }
+
+  get settings(): SettingsState {
+    return this.settingsValue;
+  }
+
+  get reducedMotion(): boolean {
+    return this.settingsValue.reducedMotion;
+  }
+
+  get activeConfig(): ScrynetConfig {
+    return this.config;
   }
 
   private get activeTheme(): Theme {
-    return resolveTheme(this.themePreferenceValue, this.env);
+    return resolveTheme(this.settingsValue.theme, this.env);
   }
 
   get loading(): boolean {
@@ -414,6 +458,9 @@ export class App {
 
   /** Advance every loading tab's spinner; the terminal calls this while fetching. */
   tickSpinner(): void {
+    if (this.settingsValue.reducedMotion) {
+      return;
+    }
     for (const tab of this.tabList) {
       if (tab.loading) {
         tab.spinnerIndex = (tab.spinnerIndex + 1) % SPINNER.length;
@@ -446,10 +493,7 @@ export class App {
     }
     for (const tab of this.tabList) {
       if (tab.markdown.length > 0) {
-        tab.doc = buildDocument(tab.markdown, this.contentWidth(), tab.images, {
-          imageRows: this.imageRows(),
-          imageBoxes: this.imageBoxes,
-        });
+        tab.doc = this.buildTabDocument(tab.markdown, tab.images);
       }
     }
     this.clampScroll();
@@ -477,7 +521,24 @@ export class App {
   }
 
   private imageRows(): number {
-    return this.protocolValue === "none" ? 0 : IMAGE_ROWS;
+    return this.protocolValue === "none" || this.settingsValue.images === "off" ? 0 : IMAGE_ROWS;
+  }
+
+  private buildTabDocument(markdown: string, images: readonly PageImage[]): DocLine[] {
+    const imagesOff = this.settingsValue.images === "off";
+    return buildDocument(markdown, this.contentWidth(), imagesOff ? [] : images, {
+      imageRows: this.imageRows(),
+      ...(imagesOff ? { imageBoxes: new Map() } : { imageBoxes: this.imageBoxes }),
+    });
+  }
+
+  private reflowTabs(): void {
+    for (const tab of this.tabList) {
+      if (tab.markdown.length > 0) {
+        tab.doc = this.buildTabDocument(tab.markdown, tab.images);
+      }
+    }
+    this.clampScroll();
   }
 
   private sideImageMaxCols(): number {
@@ -486,7 +547,10 @@ export class App {
 
   /** Reading width: cap long lines so text stays comfortable to read. */
   private contentWidth(): number {
-    return Math.max(20, Math.min(this.width - MARGIN * 2 - 1, MAX_CONTENT_WIDTH));
+    const available = this.width - MARGIN * 2 - 1;
+    const measure =
+      this.settingsValue.lineWidth === "full" ? available : this.settingsValue.lineWidth;
+    return Math.max(20, Math.min(available, measure));
   }
 
   private maxScroll(): number {
@@ -660,10 +724,7 @@ export class App {
     tab.loadingUrl = "";
     tab.spinnerIndex = 0;
     const markdown = articleToMarkdown(loaded.article);
-    const doc = buildDocument(markdown, this.contentWidth(), loaded.article.images, {
-      imageRows: this.imageRows(),
-      imageBoxes: this.imageBoxes,
-    });
+    const doc = this.buildTabDocument(markdown, loaded.article.images);
     if (options.push && tab.historyIndex >= 0) {
       const previous = tab.historySnapshots[tab.historyIndex];
       if (previous !== undefined) {
@@ -755,10 +816,7 @@ export class App {
     tab.images = [...snapshot.images];
     tab.source = snapshot.source;
     tab.fromCache = snapshot.fromCache;
-    tab.doc = buildDocument(snapshot.markdown, this.contentWidth(), snapshot.images, {
-      imageRows: this.imageRows(),
-      imageBoxes: this.imageBoxes,
-    });
+    tab.doc = this.buildTabDocument(snapshot.markdown, snapshot.images);
     tab.search = "";
     tab.matches = [];
     tab.matchIndex = 0;
@@ -879,9 +937,16 @@ export class App {
     this.tabBar.reset();
     this.tabList.push(blankTab());
     this.activeTabIndex = this.tabList.length - 1;
-    this.modeValue = "address";
     this.inputValue = "";
     this.message = "";
+    const startPage = this.settingsValue.startPage;
+    if (startPage !== "blank") {
+      this.modeValue = "normal";
+      const tab = this.tab;
+      this.enqueueTab(tab, () => this.navigate(tab, startPage, { push: true }));
+    } else {
+      this.modeValue = "address";
+    }
     this.persistSession();
   }
 
@@ -964,6 +1029,40 @@ export class App {
     this.enqueueTab(tab, () => this.navigate(tab, link.url, { push: true }));
   }
 
+  private looksLikeUrl(value: string): boolean {
+    const trimmed = value.trim();
+    if (trimmed.length === 0 || /\s/.test(trimmed)) {
+      return false;
+    }
+    if (/^https?:\/\//i.test(trimmed)) {
+      return true;
+    }
+    if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) {
+      return true;
+    }
+    if (/^(localhost|127\.0\.0\.1|\[[0-9a-f:]+\])(?::\d+)?(?:[/?#].*)?$/i.test(trimmed)) {
+      return true;
+    }
+    return /^[^/?#:]+(?:\.[^/?#:]+)+(?::\d+)?(?:[/?#].*)?$/i.test(trimmed);
+  }
+
+  private addressTarget(raw: string): string | null {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) {
+      return null;
+    }
+    if (this.looksLikeUrl(trimmed)) {
+      return trimmed;
+    }
+    if (this.settingsValue.searchEngine === "duckduckgo") {
+      return `https://duckduckgo.com/?q=${encodeURIComponent(trimmed)}`;
+    }
+    if (this.settingsValue.searchEngine === "google") {
+      return `https://www.google.com/search?q=${encodeURIComponent(trimmed)}`;
+    }
+    return null;
+  }
+
   private handleAddressKey(key: Key): void {
     if (key.name === "esc") {
       this.modeValue = "normal";
@@ -977,8 +1076,11 @@ export class App {
       this.inputValue = "";
       this.addressSelectAll = false;
       this.modeValue = "normal";
-      if (value.trim().length > 0) {
-        this.enqueueTab(tab, () => this.navigate(tab, value, { push: true }));
+      const target = this.addressTarget(value);
+      if (target !== null) {
+        this.enqueueTab(tab, () => this.navigate(tab, target, { push: true }));
+      } else if (value.trim().length > 0) {
+        this.message = "Not a URL (search engine disabled)";
       }
       return;
     }
@@ -1663,7 +1765,8 @@ export class App {
     this.selection = null;
     this.message = "";
     this.modeValue = "image";
-    const unsupported = this.protocolValue === "none";
+    const imagesOff = this.settingsValue.images === "off";
+    const unsupported = this.protocolValue === "none" || imagesOff;
     this.modal = {
       url: image.url,
       alt: image.alt,
@@ -1830,7 +1933,7 @@ export class App {
 
   /** Download and encode visible images when the terminal supports a protocol. */
   async loadVisibleImages(): Promise<void> {
-    if (this.protocolValue === "none") {
+    if (this.protocolValue === "none" || this.settingsValue.images === "off") {
       return;
     }
     const tab = this.tab;
@@ -1878,10 +1981,7 @@ export class App {
       }
     }
     if (boxesAdded && this.tab.markdown.length > 0) {
-      this.tab.doc = buildDocument(this.tab.markdown, this.contentWidth(), this.tab.images, {
-        imageRows: this.imageRows(),
-        imageBoxes: this.imageBoxes,
-      });
+      this.tab.doc = this.buildTabDocument(this.tab.markdown, this.tab.images);
       this.clampScroll();
     }
     if (
@@ -1913,11 +2013,17 @@ export class App {
   }
 
   advanceMarquee(): boolean {
+    if (this.settingsValue.reducedMotion) {
+      return false;
+    }
     return this.tabBar.advanceMarquee(this.tabList, this.activeTabIndex);
   }
 
   /** Advance the marquee by elapsed time; returns true when the offset moved. */
   tickMarquee(elapsedMs: number): boolean {
+    if (this.settingsValue.reducedMotion) {
+      return false;
+    }
     return this.tabBar.tickMarquee(this.tabList, this.activeTabIndex, elapsedMs);
   }
 
@@ -2002,6 +2108,11 @@ export class App {
         return ["any key closes", "any key"];
       case "image":
         return ["Esc or click outside closes · drag selects", "Esc closes"];
+      case "settings":
+        return [
+          "↑↓ rows · PgUp/PgDn · Home/End · ←→ change · Enter/Space activate · Esc close",
+          "↑↓ rows · ←→ change · Enter activate · Esc close",
+        ];
       default:
         return [
           "o open · / search · Tab links Enter open · b/f back/forward · m bookmark · v bookmarks · t tab · w close · E export · ? help",
@@ -2169,78 +2280,248 @@ export class App {
     this.selection = null;
     this.message = "";
     this.modeValue = "settings";
-    this.settingsOptionRows.clear();
+    this.settingsEditing = false;
+    this.settingsEditValue = "";
+    this.settingsSelected = 0;
+    this.settingsScroll = 0;
+    this.settingsRowActions.clear();
   }
 
   private closeSettings(): void {
+    this.settingsEditing = false;
     if (this.modeValue === "settings") {
       this.modeValue = "normal";
     }
   }
 
-  private selectTheme(theme: ThemeName): void {
-    this.themePreferenceValue = theme;
-    saveSettings({ theme }, this.env, this.home);
-  }
-
-  private cycleTheme(delta: number): void {
-    const index = THEME_NAMES.indexOf(this.themePreferenceValue);
-    const next = THEME_NAMES[(index + delta + THEME_NAMES.length) % THEME_NAMES.length];
-    if (next !== undefined) {
-      this.selectTheme(next);
+  private updateSettings(patch: Partial<SettingsState>, persist = true): void {
+    const previous = this.settingsValue;
+    const normalized = normalizeSettings({ ...previous, ...patch });
+    this.settingsValue = normalized;
+    this.config = effectiveConfig(this.baseConfig, normalized);
+    if (persist) {
+      saveSettings(normalized, this.env, this.home);
+    }
+    if (previous.lineWidth !== normalized.lineWidth || previous.images !== normalized.images) {
+      this.reflowTabs();
     }
   }
 
-  private themeDescription(name: ThemeName): string {
-    if (name === "ansi") {
-      return "brand ANSI16 accent palette";
+  private currentSettingRow(): SettingRow | undefined {
+    const rows = settingsRows(this.settingsValue, this.activeTheme.name);
+    this.settingsSelected = Math.max(0, Math.min(this.settingsSelected, rows.length - 1));
+    return rows[this.settingsSelected];
+  }
+
+  private runSettingAction(id: SettingId): void {
+    if (id === "clearCache") {
+      clearCache(resolveStateDir(this.env, this.home));
+      this.message = "Cache cleared";
+      return;
     }
-    if (name === "brand") {
-      return "brandkit truecolor surfaces";
+    if (id === "clearHistory") {
+      clearHistory(this.env, this.home);
+      this.historyEntries = [];
+      for (const tab of this.tabList) {
+        if (tab.url.length > 0) {
+          const snapshot = tab.historySnapshots[tab.historyIndex];
+          tab.history = [tab.url];
+          tab.historySnapshots = snapshot === undefined ? [] : [snapshot];
+          tab.historyIndex = 0;
+        } else {
+          tab.history = [];
+          tab.historySnapshots = [];
+          tab.historyIndex = -1;
+        }
+      }
+      this.message = "History cleared";
+      return;
     }
-    return "monochrome attributes, no color SGR";
+    if (id === "clearBookmarks") {
+      clearBookmarks(this.env, this.home);
+      this.bookmarks = [];
+      this.message = "Bookmarks cleared";
+      return;
+    }
+    if (id === "clearSession") {
+      clearSession(this.env, this.home);
+      this.tabList.splice(0, this.tabList.length, blankTab());
+      this.activeTabIndex = 0;
+      this.selection = null;
+      this.modal = null;
+      this.message = "Session cleared";
+      return;
+    }
+    clearSettings(this.env, this.home);
+    this.settingsValue = defaultSettings(this.baseConfig);
+    this.config = effectiveConfig(this.baseConfig, this.settingsValue);
+    this.settingsEditing = false;
+    this.settingsEditValue = "";
+    this.settingsSelected = 0;
+    this.settingsScroll = 0;
+    this.reflowTabs();
+    this.message = "Settings reset";
+  }
+
+  private adjustSetting(id: SettingId, direction: number): void {
+    const delta = direction === 0 ? 1 : direction;
+    if (id === "theme") {
+      const next = cycleChoice(themeChoices(), this.settingsValue.theme, delta);
+      this.updateSettings({ theme: next });
+      return;
+    }
+    if (id === "lineWidth") {
+      const next = cycleChoice(LINE_WIDTH_CHOICES, this.settingsValue.lineWidth, delta);
+      this.updateSettings({ lineWidth: next });
+      return;
+    }
+    if (id === "reducedMotion") {
+      this.updateSettings({ reducedMotion: !this.settingsValue.reducedMotion });
+      return;
+    }
+    if (id === "images") {
+      const next = cycleChoice(IMAGE_CHOICES, this.settingsValue.images, delta);
+      this.updateSettings({ images: next });
+      return;
+    }
+    if (id === "restoreSession") {
+      this.updateSettings({ restoreSession: !this.settingsValue.restoreSession });
+      return;
+    }
+    if (id === "startPage") {
+      if (direction === 0) {
+        this.settingsEditing = true;
+        this.settingsEditValue =
+          this.settingsValue.startPage === "blank" ? "" : this.settingsValue.startPage;
+      }
+      return;
+    }
+    if (id === "searchEngine") {
+      const next = cycleChoice(SEARCH_ENGINE_CHOICES, this.settingsValue.searchEngine, delta);
+      this.updateSettings({ searchEngine: next });
+      return;
+    }
+    if (id === "headless") {
+      this.updateSettings({ headless: !this.settingsValue.headless });
+      return;
+    }
+    if (id === "mirror") {
+      this.updateSettings({ mirror: !this.settingsValue.mirror });
+      return;
+    }
+    if (id === "timeoutPreset") {
+      const next = cycleChoice(TIMEOUT_CHOICES, this.settingsValue.timeoutPreset, delta);
+      this.updateSettings({ timeoutPreset: next });
+      return;
+    }
+    if (id === "rateLimitPreset") {
+      const next = cycleChoice(RATE_LIMIT_CHOICES, this.settingsValue.rateLimitPreset, delta);
+      this.updateSettings({ rateLimitPreset: next });
+      return;
+    }
+    if (id === "cacheTtlPreset") {
+      const next = cycleChoice(CACHE_TTL_CHOICES, this.settingsValue.cacheTtlPreset, delta);
+      this.updateSettings({ cacheTtlPreset: next });
+      return;
+    }
+    if (direction === 0) {
+      this.runSettingAction(id);
+    }
+  }
+
+  private handleSettingsEditingKey(key: Key): void {
+    if (key.name === "esc") {
+      this.settingsEditing = false;
+      return;
+    }
+    if (key.name === "enter") {
+      this.settingsEditing = false;
+      this.updateSettings({ startPage: this.settingsEditValue });
+      this.message = "Start page updated";
+      return;
+    }
+    if (key.name === "backspace") {
+      this.settingsEditValue = this.settingsEditValue.slice(0, -1);
+      return;
+    }
+    if (key.name === "char") {
+      this.settingsEditValue += key.char;
+    }
   }
 
   private handleSettingsKey(key: Key): void {
+    if (this.settingsEditing) {
+      this.handleSettingsEditingKey(key);
+      return;
+    }
     if (key.name === "esc") {
       this.closeSettings();
       return;
     }
-    if (key.name === "enter") {
-      this.closeSettings();
+    const rows = settingsRows(this.settingsValue, this.activeTheme.name);
+    const count = rows.length;
+    if (count === 0) {
       return;
     }
-    if (key.name === "left" || key.name === "shift-tab") {
-      this.cycleTheme(-1);
+    const page = Math.max(1, this.viewportRows() - 2);
+    if (key.name === "up" || (key.name === "char" && key.char === "k")) {
+      this.settingsSelected = Math.max(0, this.settingsSelected - 1);
       return;
     }
-    if (key.name === "right" || key.name === "tab") {
-      this.cycleTheme(1);
+    if (key.name === "down" || (key.name === "char" && key.char === "j")) {
+      this.settingsSelected = Math.min(count - 1, this.settingsSelected + 1);
       return;
     }
-    if (key.name === "char") {
-      const char = key.char;
-      if (char === "1" || char === "2" || char === "3") {
-        const theme = THEME_NAMES[Number(char) - 1];
-        if (theme !== undefined) {
-          this.selectTheme(theme);
-        }
-        return;
-      }
-      if (char === "h") {
-        this.cycleTheme(-1);
-        return;
-      }
-      if (char === "l" || char === "t") {
-        this.cycleTheme(1);
+    if (key.name === "page-up") {
+      this.settingsSelected = Math.max(0, this.settingsSelected - page);
+      return;
+    }
+    if (key.name === "page-down") {
+      this.settingsSelected = Math.min(count - 1, this.settingsSelected + page);
+      return;
+    }
+    if (key.name === "home") {
+      this.settingsSelected = 0;
+      return;
+    }
+    if (key.name === "end") {
+      this.settingsSelected = count - 1;
+      return;
+    }
+    if (key.name === "tab") {
+      this.settingsSelected = (this.settingsSelected + 1) % count;
+      return;
+    }
+    if (key.name === "shift-tab") {
+      this.settingsSelected = (this.settingsSelected - 1 + count) % count;
+      return;
+    }
+    const row = this.currentSettingRow();
+    if (row === undefined) {
+      return;
+    }
+    if (key.name === "left" || (key.name === "char" && key.char === "h")) {
+      this.adjustSetting(row.id, -1);
+      return;
+    }
+    if (key.name === "right" || (key.name === "char" && (key.char === "l" || key.char === "t"))) {
+      this.adjustSetting(row.id, 1);
+      return;
+    }
+    if (key.name === "enter" || (key.name === "char" && key.char === " ")) {
+      this.adjustSetting(row.id, 0);
+      return;
+    }
+    if (key.name === "char" && /^[123]$/.test(key.char)) {
+      const theme = themeChoices()[Number(key.char) - 1];
+      if (theme !== undefined) {
+        this.updateSettings({ theme });
       }
     }
   }
 
   private handleSettingsClick(row: number, column: number): void {
-    const option = this.settingsOptionRows.get(row);
-    if (option !== undefined) {
-      this.selectTheme(option);
+    if (this.settingsEditing) {
       return;
     }
     const layout = this.topBarLayout(this.tab);
@@ -2248,7 +2529,39 @@ export class App {
       this.closeSettings();
       return;
     }
-    this.closeSettings();
+    const id = this.settingsRowActions.get(row);
+    if (id === undefined) {
+      this.closeSettings();
+      return;
+    }
+    const rows = settingsRows(this.settingsValue, this.activeTheme.name);
+    const index = rows.findIndex((candidate) => candidate.id === id);
+    if (index >= 0) {
+      this.settingsSelected = index;
+    }
+    this.adjustSetting(id, 0);
+  }
+
+  private renderSettingsRows(viewport: number, indent: string, theme: Theme): ScreenRow[] {
+    const result = renderSettingsRows({
+      viewport,
+      contentWidth: this.contentWidth(),
+      firstRow: CONTENT_ROW,
+      indent,
+      theme,
+      settings: this.settingsValue,
+      selected: this.settingsSelected,
+      scroll: this.settingsScroll,
+      editing: this.settingsEditing,
+      editValue: this.settingsEditValue,
+    });
+    this.settingsSelected = result.selected;
+    this.settingsScroll = result.scroll;
+    this.settingsRowActions.clear();
+    for (const [row, id] of result.actions) {
+      this.settingsRowActions.set(row, id);
+    }
+    return result.rows;
   }
 
   private addressRow(tab: Tab): string {
@@ -2347,54 +2660,7 @@ export class App {
     const indent = " ".repeat(MARGIN);
     const theme = this.activeTheme;
     if (this.modeValue === "settings") {
-      this.settingsOptionRows.clear();
-      const forced = theme.name === "mono" && this.themePreferenceValue !== "mono";
-      const lines = [
-        "Settings",
-        "",
-        `Theme: ${this.themePreferenceValue}${forced ? " (mono forced by NO_COLOR/TERM=dumb)" : ""}`,
-        "",
-        ...THEME_NAMES.map(
-          (name, index) =>
-            `${this.themePreferenceValue === name ? ">" : " "} ${index + 1}. ${name} — ${this.themeDescription(name)}`,
-        ),
-        "",
-        "Left/Right or Tab: cycle · 1-3: select · Esc closes · ⚙ s",
-      ];
-      const rows: ScreenRow[] = [];
-      for (let index = 0; index < viewport && index < lines.length; index += 1) {
-        const line = lines[index] ?? "";
-        let styled = line;
-        if (theme.colored) {
-          if (index === 0) {
-            styled = `\x1b[1m${paintRole(theme, "brand", line)}\x1b[22m`;
-          } else if (index >= 4 && index <= 6) {
-            const name = THEME_NAMES[index - 4];
-            const role = name === this.themePreferenceValue ? "focus" : "secondary";
-            styled = paintRole(theme, role, line);
-          } else if (index === 2 || index === 8) {
-            styled = paintRole(theme, "secondary", line);
-          } else {
-            styled = paintRole(theme, "foreground", line);
-          }
-        }
-        const surface =
-          theme.roles.surfaceRaised.open.length > 0
-            ? paintRole(
-                theme,
-                "surfaceRaised",
-                `${styled}${" ".repeat(Math.max(0, this.contentWidth() - line.length))}`,
-              )
-            : styled;
-        rows.push({ text: lineIndent(indent, surface), image: null });
-        if (index >= 4 && index <= 6) {
-          const name = THEME_NAMES[index - 4];
-          if (name !== undefined) {
-            this.settingsOptionRows.set(CONTENT_ROW + index, name);
-          }
-        }
-      }
-      return rows;
+      return this.renderSettingsRows(viewport, indent, theme);
     }
     if (this.modeValue === "bookmarks") {
       const lines = [
@@ -2510,7 +2776,7 @@ export class App {
           colStart: 0,
           colEnd: this.width,
         });
-        if (!focusedImage) {
+        if (!focusedImage && this.settingsValue.images !== "off") {
           rowImage = this.imageEscapes.get(line.image.url) ?? null;
         }
       }
@@ -2559,9 +2825,11 @@ export class App {
     } else {
       const middle = Math.floor(height / 2);
       const failure =
-        this.protocolValue === "none"
-          ? " Inline images are not supported by this terminal — Esc closes"
-          : " Image could not be loaded — Esc closes";
+        this.settingsValue.images === "off"
+          ? " Images are disabled in settings — Esc closes"
+          : this.protocolValue === "none"
+            ? " Inline images are not supported by this terminal — Esc closes"
+            : " Image could not be loaded — Esc closes";
       const label = modal.failed ? failure : " Loading image…";
       rows[middle] = {
         text: theme.colored ? paintRole(theme, modal.failed ? "error" : "secondary", label) : label,

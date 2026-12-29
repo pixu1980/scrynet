@@ -91,6 +91,7 @@ scrynet --help / --version
 | `1-9` | follow numbered link |
 | `m` | toggle bookmark |
 | `v` | bookmarks list (`1-9` opens, `Esc` closes) |
+| `s` / top-right `⚙` | settings overlay (Appearance / Content / Network / Data; persisted in `settings.json` 0600) |
 | `t` `w` `]` `[` | new tab / close tab / next tab / prev tab |
 | `Ctrl-T` `Ctrl-W` | new tab / close tab |
 | `E` | export current page markdown to `<slug>.md` in cwd |

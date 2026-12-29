@@ -230,7 +230,7 @@ export function runTerminal(app: App): Promise<void> {
     let wasLoading = false;
     const spinnerTimer = setInterval(() => {
       const nowLoading = app.loading;
-      if (nowLoading) {
+      if (nowLoading && !app.reducedMotion) {
         app.tickSpinner();
       }
       if (nowLoading || wasLoading) {
@@ -240,7 +240,7 @@ export function runTerminal(app: App): Promise<void> {
     }, 90);
 
     const marqueeTimer = setInterval(() => {
-      if (app.tickMarquee(50)) {
+      if (!app.reducedMotion && app.tickMarquee(50)) {
         paint();
       }
     }, 50);
