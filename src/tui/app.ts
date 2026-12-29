@@ -307,6 +307,33 @@ function siteRootForUrl(rawUrl: string): string | null {
   }
 }
 
+function referencedImageUrls(markdown: string): string[] {
+  const urls: string[] = [];
+  const seen = new Set<string>();
+  let inCode = false;
+  for (const line of markdown.split("\n")) {
+    if (line.trimStart().startsWith("```")) {
+      inCode = !inCode;
+      continue;
+    }
+    if (inCode) {
+      continue;
+    }
+    const pattern = /!\[[^\]]*\]\(([^)]+)\)/g;
+    let match = pattern.exec(line);
+    while (match !== null) {
+      const raw = (match[1] ?? "").trim();
+      match = pattern.exec(line);
+      if (raw.length === 0 || seen.has(raw)) {
+        continue;
+      }
+      seen.add(raw);
+      urls.push(raw);
+    }
+  }
+  return urls;
+}
+
 function blankTab(): Tab {
   return {
     url: "",
@@ -364,6 +391,7 @@ export class App {
   private historyEntries: HistoryEntry[];
   private readonly imageEscapes = new Map<string, string | null>();
   private readonly imageTried = new Set<string>();
+  private readonly imageFetches = new Map<string, Promise<void>>();
   private readonly imageBytes = new Map<string, Uint8Array>();
   private readonly imageSizes = new Map<
     string,
@@ -720,10 +748,16 @@ export class App {
     if (tab.closed || tab.navigationVersion !== requestVersion) {
       return;
     }
+    const markdown = articleToMarkdown(loaded.article);
+    if (this.protocolValue !== "none" && this.settingsValue.images !== "off") {
+      await this.prefetchPageImages(tab, requestVersion, markdown);
+      if (tab.closed || tab.navigationVersion !== requestVersion) {
+        return;
+      }
+    }
     tab.loading = false;
     tab.loadingUrl = "";
     tab.spinnerIndex = 0;
-    const markdown = articleToMarkdown(loaded.article);
     const doc = this.buildTabDocument(markdown, loaded.article.images);
     if (options.push && tab.historyIndex >= 0) {
       const previous = tab.historySnapshots[tab.historyIndex];
@@ -1932,84 +1966,92 @@ export class App {
   }
 
   /** Download and encode visible images when the terminal supports a protocol. */
-  async loadVisibleImages(): Promise<void> {
-    if (this.protocolValue === "none" || this.settingsValue.images === "off") {
+  private async fetchImageAsset(url: string): Promise<void> {
+    try {
+      const bytes = await this.fetchImageImpl(url, this.config);
+      this.imageBytes.set(url, bytes);
+      let size: { width: number; height: number } | null = null;
+      try {
+        size = measureImage(bytes);
+      } catch {
+        size = null;
+      }
+      if (size === null || (size.width <= 48 && size.height <= 48)) {
+        this.imageBoxes.set(url, { cols: 0, rows: 0 });
+        this.imageEscapes.set(url, null);
+        return;
+      }
+      this.imageSizes.set(url, size);
+      const fit = fitImageToCells(size.width, size.height, this.sideImageMaxCols(), IMAGE_ROWS);
+      this.imageBoxes.set(url, fit);
+      if (this.protocolValue !== "kitty") {
+        const sequence = imageEscape(this.protocolValue, bytes, fit.cols, fit.rows);
+        const tmux = (this.env.TMUX ?? "").length > 0;
+        this.imageEscapes.set(
+          url,
+          tmux && sequence !== null ? wrapTmuxPassthrough(sequence) : sequence,
+        );
+      }
+    } catch {
+      this.imageBoxes.set(url, { cols: 0, rows: 0 });
+      this.imageEscapes.set(url, null);
+    } finally {
+      this.imageTried.add(url);
+    }
+  }
+
+  private loadImageAsset(url: string): Promise<void> {
+    if (this.imageTried.has(url)) {
+      return Promise.resolve();
+    }
+    const existing = this.imageFetches.get(url);
+    if (existing !== undefined) {
+      return existing;
+    }
+    const task = this.fetchImageAsset(url);
+    this.imageFetches.set(url, task);
+    void task.finally(() => {
+      if (this.imageFetches.get(url) === task) {
+        this.imageFetches.delete(url);
+      }
+    });
+    return task;
+  }
+
+  private async prefetchPageImages(
+    tab: Tab,
+    requestVersion: number,
+    markdown: string,
+  ): Promise<void> {
+    const urls = referencedImageUrls(markdown).filter((url) => !this.imageTried.has(url));
+    if (urls.length === 0) {
       return;
     }
-    const tab = this.tab;
-    const viewport = this.viewportRows();
-    const visible = tab.doc.slice(Math.max(0, tab.scroll - IMAGE_ROWS), tab.scroll + viewport);
-    const tmux = (this.env.TMUX ?? "").length > 0;
-    let boxesAdded = false;
-    for (const line of visible) {
-      if (line.image === null) {
-        continue;
-      }
-      const url = line.image.url;
-      if (this.imageTried.has(url)) {
-        continue;
-      }
-      this.imageTried.add(url);
-      try {
-        const bytes = await this.fetchImageImpl(url, this.config);
-        this.imageBytes.set(url, bytes);
-        let size: { width: number; height: number } | null = null;
-        try {
-          size = measureImage(bytes);
-        } catch {
-          size = null;
-        }
-        if (size === null || (size.width <= 48 && size.height <= 48)) {
-          this.imageBoxes.set(url, { cols: 0, rows: 0 });
-          boxesAdded = true;
-          this.imageEscapes.set(url, null);
-          continue;
-        }
-        this.imageSizes.set(url, size);
-        const fit = fitImageToCells(size.width, size.height, this.sideImageMaxCols(), IMAGE_ROWS);
-        this.imageBoxes.set(url, fit);
-        boxesAdded = true;
-        if (this.protocolValue !== "kitty") {
-          const sequence = imageEscape(this.protocolValue, bytes, fit.cols, fit.rows);
-          const wrapped = tmux && sequence !== null ? wrapTmuxPassthrough(sequence) : sequence;
-          this.imageEscapes.set(url, wrapped);
-        }
-      } catch {
-        this.imageEscapes.set(url, null);
-        this.imageBoxes.set(url, { cols: 0, rows: 0 });
-        boxesAdded = true;
-      }
-    }
-    if (boxesAdded && this.tab.markdown.length > 0) {
-      this.tab.doc = this.buildTabDocument(this.tab.markdown, this.tab.images);
-      this.clampScroll();
-    }
-    if (
-      this.modeValue === "image" &&
-      this.modal !== null &&
-      this.modal.escape === null &&
-      !this.modal.failed
-    ) {
-      let bytes = this.imageBytes.get(this.modal.url);
-      if (bytes === undefined) {
-        try {
-          bytes = await this.fetchImageImpl(this.modal.url, this.config);
-          this.imageBytes.set(this.modal.url, bytes);
-        } catch {
-          this.modal = { ...this.modal, failed: true };
+    const concurrency = Math.min(5, urls.length);
+    let nextIndex = 0;
+    const worker = async (): Promise<void> => {
+      for (;;) {
+        if (tab.closed || tab.navigationVersion !== requestVersion) {
           return;
         }
-      }
-      if (!this.imageSizes.has(this.modal.url)) {
-        try {
-          const size = measureImage(bytes);
-          this.imageSizes.set(this.modal.url, size);
-        } catch {
-          // Keep image without dimensions; modal fit will fail cleanly.
+        const url = urls[nextIndex];
+        nextIndex += 1;
+        if (url === undefined) {
+          return;
         }
+        await this.loadImageAsset(url);
       }
-      this.buildModalEscape(bytes);
-    }
+    };
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  }
+
+  /**
+   * All displayed page images are prefetched during navigation. Kept as a
+   * no-op compatibility hook for the terminal loop: scrolling never fetches
+   * images or rebuilds the document.
+   */
+  async loadVisibleImages(): Promise<void> {
+    return;
   }
 
   advanceMarquee(): boolean {

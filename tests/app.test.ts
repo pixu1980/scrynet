@@ -364,19 +364,17 @@ describe("App images", () => {
     });
   }
 
-  it("loads visible images into escapes when a protocol is available", async () => {
-    const app = imageApp("kitty", async () => testPng()).app;
+  it("preloads page images into escapes when a protocol is available", async () => {
+    const fetchImage = vi.fn(async () => testPng());
+    const app = imageApp("kitty", fetchImage).app;
     await app.openUrl("https://ex.com/a");
-    const before = app.render();
-    const placeholder = before.find((row) => row.text.includes("[image: pic]"));
-    expect(placeholder?.text).toContain("[image: pic]");
-    expect(placeholder?.text).not.toContain("https://ex.com/i.png");
-    await app.loadVisibleImages();
     const row = app.render().find((image) => image.image?.includes("\x1b_Ga=T"));
     expect(row?.image).toContain("\x1b_Ga=T");
     // Square image: fitted to 8 rows x 16 cols and left-aligned in the margin
     expect(row?.image).toMatch(/c=16,r=8/);
     expect(row?.col).toBe(3);
+    await app.loadVisibleImages();
+    expect(fetchImage).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the placeholder when image loading fails", async () => {
@@ -410,9 +408,6 @@ describe("App images", () => {
     await app.openUrl("https://ex.com/a");
     const imageDoc = app.activeTab.doc.findIndex((line) => line.style === "image");
     expect(imageDoc).toBeGreaterThanOrEqual(0);
-    // before load: placeholder block
-    expect(app.render().some((row) => row.text.includes("[image: pic]"))).toBe(true);
-    await app.loadVisibleImages();
     const beside = app.activeTab.doc[imageDoc + 1];
     expect(beside?.text).toBe(`${" ".repeat(18)}after`);
     const atTop = app.render();
@@ -716,6 +711,235 @@ describe("App text selection", () => {
   });
 });
 
+describe("App image prefetch", () => {
+  it("prefetches all displayed image URLs up front with bounded concurrency and stable scroll", async () => {
+    const urls = Array.from({ length: 8 }, (_, index) => `https://ex.com/img${index}.png`);
+    const unused = "https://ex.com/unused.png";
+    const requests: string[] = [];
+    const resolvers = new Map<string, (bytes: Uint8Array) => void>();
+    let active = 0;
+    let maxActive = 0;
+    const fetchImageImpl = (url: string) =>
+      new Promise<Uint8Array>((resolve) => {
+        requests.push(url);
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        resolvers.set(url, (bytes) => {
+          active -= 1;
+          resolve(bytes);
+        });
+      });
+    const app = makeApp({
+      protocol: "kitty",
+      width: 80,
+      height: 20,
+      fetchImageImpl: fetchImageImpl as unknown as (url: string) => Promise<Uint8Array>,
+      loadPageImpl: async (url) => ({
+        url,
+        article: article({
+          html:
+            `<p>${"intro text ".repeat(30)}</p>` +
+            urls
+              .map(
+                (imageUrl, index) =>
+                  `<p>paragraph ${index}</p><img src="${imageUrl}" alt="img ${index}">`,
+              )
+              .join(""),
+          text: "intro text",
+          images: [
+            ...urls.map((imageUrl, index) => ({
+              index: index + 1,
+              alt: `img ${index}`,
+              url: imageUrl,
+            })),
+            { index: 99, alt: "unused", url: unused },
+          ],
+        }),
+        usedHeadless: false,
+      }),
+    }).app;
+    const opening = app.openUrl("https://ex.com/gallery");
+    const flush = async (count = 12) => {
+      for (let index = 0; index < count; index += 1) {
+        await Promise.resolve();
+      }
+    };
+    await flush();
+    expect(app.activeTab.loading).toBe(true);
+    expect(requests).toHaveLength(5);
+    expect(maxActive).toBe(5);
+    expect(requests).not.toContain(unused);
+    const resolved = new Set<string>();
+    while (requests.length < urls.length) {
+      const next = [...resolvers.entries()].find(([url]) => !resolved.has(url));
+      if (next === undefined) {
+        break;
+      }
+      resolved.add(next[0]);
+      next[1](testPng());
+      await flush();
+    }
+    for (const [url, resolve] of resolvers) {
+      if (!resolved.has(url)) {
+        resolved.add(url);
+        resolve(testPng());
+      }
+    }
+    await opening;
+    await flush();
+    expect(requests.filter((url) => url === unused)).toEqual([]);
+    expect([...requests].sort()).toEqual([...urls].sort());
+    expect(maxActive).toBeLessThanOrEqual(5);
+    expect(app.activeTab.loading).toBe(false);
+    const docSnapshot = app.activeTab.doc.map((line) => `${line.style}:${line.text}`);
+    const fetchCount = requests.length;
+    app.handleKeys("j".repeat(12));
+    app.render();
+    app.render();
+    expect(requests).toHaveLength(fetchCount);
+    expect(app.activeTab.doc.map((line) => `${line.style}:${line.text}`)).toEqual(docSnapshot);
+  });
+
+  it("keeps failure placeholders stable without retrying on scroll", async () => {
+    const requests: string[] = [];
+    const fetchImage = vi.fn(async (url: string) => {
+      requests.push(url);
+      if (url.includes("bad")) {
+        throw new Error("offline");
+      }
+      return testPng();
+    });
+    const app = makeApp({
+      protocol: "kitty",
+      width: 80,
+      height: 20,
+      fetchImageImpl: fetchImage as unknown as (url: string) => Promise<Uint8Array>,
+      loadPageImpl: async (url) => ({
+        url,
+        article: article({
+          html: `<p>${"text ".repeat(40)}</p><img src="https://ex.com/bad.png" alt="Bad"><img src="https://ex.com/good.png" alt="Good">`,
+          text: "text",
+          images: [
+            { index: 1, alt: "Bad", url: "https://ex.com/bad.png" },
+            { index: 2, alt: "Good", url: "https://ex.com/good.png" },
+          ],
+        }),
+        usedHeadless: false,
+      }),
+    }).app;
+    await app.openUrl("https://ex.com/a");
+    expect(requests).toHaveLength(2);
+    const before = app.render();
+    expect(before.some((row) => row.text.includes("[image: Bad]") && row.image === null)).toBe(
+      true,
+    );
+    expect(before.some((row) => row.image !== null)).toBe(true);
+    app.handleKeys("j".repeat(3));
+    app.render();
+    expect(fetchImage).toHaveBeenCalledTimes(2);
+  });
+
+  it("ignores stale prefetch after navigation and after closing the tab", async () => {
+    const resolvers = new Map<string, (bytes: Uint8Array) => void>();
+    const requests: string[] = [];
+    const fetchImageImpl = (url: string) =>
+      new Promise<Uint8Array>((resolve) => {
+        requests.push(url);
+        resolvers.set(url, resolve);
+      });
+    const app = makeApp({
+      protocol: "kitty",
+      width: 80,
+      height: 20,
+      fetchImageImpl: fetchImageImpl as unknown as (url: string) => Promise<Uint8Array>,
+      loadPageImpl: async (url) => {
+        const page = url.includes("/b") ? "B" : url.includes("/c") ? "C" : "A";
+        return {
+          url,
+          article: article({
+            title: `Page ${page}`,
+            html: `<p>${"words ".repeat(40)}</p><img src="https://ex.com/${page}.png" alt="${page}">`,
+            text: "words",
+            images: [{ index: 1, alt: page, url: `https://ex.com/${page}.png` }],
+          }),
+          usedHeadless: false,
+        };
+      },
+    }).app;
+    const flush = async (count = 8) => {
+      for (let index = 0; index < count; index += 1) {
+        await Promise.resolve();
+      }
+    };
+    const first = app.openUrl("https://ex.com/a");
+    await flush();
+    expect(requests).toContain("https://ex.com/A.png");
+    const second = app.openUrl("https://ex.com/b");
+    await flush();
+    expect(requests).toContain("https://ex.com/B.png");
+    resolvers.get("https://ex.com/B.png")?.(testPng());
+    await second;
+    expect(app.activeTab.url).toBe("https://ex.com/b");
+    expect(app.activeTab.title).toBe("Page B");
+    resolvers.get("https://ex.com/A.png")?.(testPng());
+    await first;
+    expect(app.activeTab.url).toBe("https://ex.com/b");
+    expect(app.activeTab.title).toBe("Page B");
+    expect(app.activeTab.loading).toBe(false);
+    // Close a tab while its image prefetch is still pending.
+    const third = app.openUrl("https://ex.com/c");
+    await flush();
+    expect(requests).toContain("https://ex.com/C.png");
+    app.handleKeys("w");
+    resolvers.get("https://ex.com/C.png")?.(testPng());
+    await third;
+    expect(app.tabs).toHaveLength(1);
+    expect(app.activeTab.url).toBe("");
+  });
+
+  it("deduplicates concurrent fetches of the same image across tabs", async () => {
+    let resolveImage: ((bytes: Uint8Array) => void) | undefined;
+    const fetchImage = vi.fn(
+      () =>
+        new Promise<Uint8Array>((resolve) => {
+          resolveImage = resolve;
+        }),
+    );
+    const shared = "https://ex.com/shared.png";
+    const app = makeApp({
+      protocol: "kitty",
+      width: 80,
+      height: 20,
+      fetchImageImpl: fetchImage as unknown as (url: string) => Promise<Uint8Array>,
+      loadPageImpl: async (url) => ({
+        url,
+        article: article({
+          html: `<p>${"words ".repeat(30)}</p><img src="${shared}" alt="Shared">`,
+          text: "words",
+          images: [{ index: 1, alt: "Shared", url: shared }],
+        }),
+        usedHeadless: false,
+      }),
+    }).app;
+    const flush = async (count = 10) => {
+      for (let index = 0; index < count; index += 1) {
+        await Promise.resolve();
+      }
+    };
+    const first = app.openUrl("https://ex.com/one");
+    await flush();
+    app.handleKeys("t");
+    app.handleKeys("\x1b");
+    const second = app.openUrl("https://ex.com/two");
+    await flush();
+    expect(fetchImage).toHaveBeenCalledTimes(1);
+    resolveImage?.(testPng());
+    await Promise.all([first, second]);
+    expect(app.tabs).toHaveLength(2);
+    expect(app.tabs.every((tab) => tab.doc.some((line) => line.image !== null))).toBe(true);
+  });
+});
+
 describe("App image zoom modal", () => {
   function modalApp(protocol: ImageProtocol = "kitty") {
     const { app } = makeApp({
@@ -740,13 +964,10 @@ describe("App image zoom modal", () => {
   it("opens a clicked image centered in a larger modal layout", async () => {
     const app = modalApp();
     await app.openUrl("https://ex.com/a");
-    const imageRow = app.render().findIndex((row) => row.text.includes("[image: pic]"));
+    const imageRow = app.render().findIndex((row) => row.image !== null);
     expect(imageRow).toBeGreaterThanOrEqual(2);
-    app.handleKeys(`\x1b[<0;1;${imageRow + 1}M\x1b[<0;1;${imageRow + 1}m`);
+    app.handleKeys(`\x1b[<0;3;${imageRow + 1}M\x1b[<0;3;${imageRow + 1}m`);
     expect(app.mode).toBe("image");
-    const loading = app.render();
-    expect(loading.some((row) => row.text.includes("Loading image"))).toBe(true);
-    await app.loadVisibleImages();
     const rows = app.render();
     expect(rows).toHaveLength(20);
     expect(rows[0]?.text).toContain("pic");
@@ -760,9 +981,8 @@ describe("App image zoom modal", () => {
   it("closes on a click outside the image and stays open inside it", async () => {
     const app = modalApp();
     await app.openUrl("https://ex.com/a");
-    const imageRow = app.render().findIndex((row) => row.text.includes("[image: pic]"));
-    app.handleKeys(`\x1b[<0;1;${imageRow + 1}M\x1b[<0;1;${imageRow + 1}m`);
-    await app.loadVisibleImages();
+    const imageRow = app.render().findIndex((row) => row.image !== null);
+    app.handleKeys(`\x1b[<0;3;${imageRow + 1}M\x1b[<0;3;${imageRow + 1}m`);
     app.handleKeys("\x1b[<0;31;6M\x1b[<0;31;6m"); // inside: rows 1..18, cols 22..57
     expect(app.mode).toBe("image");
     app.handleKeys("\x1b[<0;1;1M\x1b[<0;1;1m"); // title row, outside
@@ -772,8 +992,8 @@ describe("App image zoom modal", () => {
   it("closes the modal with Escape", async () => {
     const app = modalApp();
     await app.openUrl("https://ex.com/a");
-    const imageRow = app.render().findIndex((row) => row.text.includes("[image: pic]"));
-    app.handleKeys(`\x1b[<0;1;${imageRow + 1}M\x1b[<0;1;${imageRow + 1}m`);
+    const imageRow = app.render().findIndex((row) => row.image !== null);
+    app.handleKeys(`\x1b[<0;3;${imageRow + 1}M\x1b[<0;3;${imageRow + 1}m`);
     expect(app.mode).toBe("image");
     app.handleKeys("\x1b");
     expect(app.mode).toBe("normal");
@@ -1802,7 +2022,7 @@ describe("App linked image Tab focus", () => {
       fetchImageImpl: async () => testPng(),
     }).app;
     await app.openUrl("https://ex.com/a");
-    const imageRow = app.render().findIndex((row) => row.text.includes("[image: Photo]"));
+    const imageRow = app.render().findIndex((row) => row.image !== null);
     expect(imageRow).toBeGreaterThanOrEqual(4);
     app.handleKeys(`\x1b[<0;3;${imageRow + 1}M\x1b[<0;3;${imageRow + 1}m`);
     expect(app.mode).toBe("image");
