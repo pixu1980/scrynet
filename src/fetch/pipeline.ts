@@ -1,6 +1,13 @@
 import { homedir } from "node:os";
 import type { ScrynetConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
+import {
+  discoverFeedLinks,
+  type FeedLink,
+  isFeedDocument,
+  parseFeedDocument,
+} from "../extract/feed.js";
+import { type ExtractorPluginDeps, runExtractorPlugin } from "../extract/plugin.js";
 import { type ExtractedPage, extractPage } from "../extract/readability.js";
 import { writeCache } from "./cache.js";
 import { fetchWithHeadless } from "./headless.js";
@@ -18,6 +25,7 @@ export interface LoadedPage {
   readonly source?: PageSource;
   readonly fromCache?: boolean;
   readonly warning?: string;
+  readonly feeds?: readonly FeedLink[];
 }
 
 export interface PipelineDeps extends FetchDeps {
@@ -29,6 +37,7 @@ export interface PipelineDeps extends FetchDeps {
   ) => ExtractedPage;
   readonly fetchHeadless?: (url: string, config: ScrynetConfig) => Promise<string>;
   readonly fetchMirror?: (url: string, config: ScrynetConfig) => Promise<string>;
+  readonly extractorDeps?: ExtractorPluginDeps;
 }
 
 const BLOCKED_STATUSES = new Set([401, 403, 429, 503]);
@@ -98,6 +107,21 @@ export async function loadPage(
   deps: PipelineDeps = {},
 ): Promise<LoadedPage> {
   const extractImpl = deps.extract ?? extractPage;
+  const extractWithPlugin = async (
+    html: string,
+    url: string,
+    selectors: readonly string[],
+    mode: "reader" | "full" = "reader",
+  ): Promise<ExtractedPage> => {
+    if (config.extractor !== null) {
+      return runExtractorPlugin(
+        config.extractor,
+        { html, url, selectors, mode },
+        deps.extractorDeps ?? {},
+      );
+    }
+    return extractImpl(html, url, selectors, mode);
+  };
   const resolveHost =
     deps.resolveHost ?? (deps.fetchImpl === undefined ? resolveHostDns : undefined);
   const headlessImpl =
@@ -122,7 +146,18 @@ export async function loadPage(
   try {
     const page = await fetchPage(rawUrl, config, deps);
     pageUrl = page.url;
-    httpArticle = extractImpl(page.body, page.url, config.blocklist, config.readerMode);
+    if (isFeedDocument(page.body, page.contentType)) {
+      return {
+        url: page.url,
+        article: parseFeedDocument(page.body, page.url),
+        usedHeadless: false,
+        source: "http",
+        fromCache: page.fromCache,
+        feeds: [],
+      };
+    }
+    const feeds = discoverFeedLinks(page.body, page.url);
+    httpArticle = await extractWithPlugin(page.body, page.url, config.blocklist, config.readerMode);
     if (isBlockedPage(page.body)) {
       blockedReason = `Blocked page returned by ${page.url}`;
     } else if (
@@ -135,6 +170,7 @@ export async function loadPage(
         usedHeadless: false,
         source: "http",
         fromCache: page.fromCache,
+        feeds,
       };
     } else {
       try {
@@ -164,6 +200,7 @@ export async function loadPage(
             source: "http",
             fromCache: page.fromCache,
             warning: `Headless render produced no extra content for ${page.url}`,
+            feeds,
           };
         }
       } catch (error) {
@@ -176,6 +213,7 @@ export async function loadPage(
             source: "http",
             fromCache: page.fromCache,
             warning: `Headless fallback failed: ${reason}`,
+            feeds,
           };
         }
         throw new Error(`Headless fallback failed for ${page.url}: ${reason}`);
@@ -194,7 +232,12 @@ export async function loadPage(
     try {
       const rendered = await headlessImpl(pageUrl, config);
       if (!isBlockedPage(rendered)) {
-        const article = extractImpl(rendered, pageUrl, config.blocklist, config.readerMode);
+        const article = await extractWithPlugin(
+          rendered,
+          pageUrl,
+          config.blocklist,
+          config.readerMode,
+        );
         if (textLength(article) > 0) {
           return {
             url: pageUrl,
@@ -220,7 +263,12 @@ export async function loadPage(
     try {
       target = sanitizeUrl(rawUrl, config.trackingParams);
       const mirroredHtml = await mirrorImpl(target, config);
-      const article = extractImpl(mirroredHtml, target, config.blocklist, config.readerMode);
+      const article = await extractWithPlugin(
+        mirroredHtml,
+        target,
+        config.blocklist,
+        config.readerMode,
+      );
       if (!isBlockedPage(mirroredHtml) && textLength(article) > 0) {
         cacheMirroredPage(deps, target, mirroredHtml, config.fetch.cacheTtlSeconds, config);
         return {

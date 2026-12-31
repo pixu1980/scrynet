@@ -1,0 +1,12 @@
+# fish completion for scrynet
+complete -c scrynet -s h -l help -d 'Show help'
+complete -c scrynet -s v -l version -d 'Print version'
+complete -c scrynet -l export -r -d 'Export URL as markdown/HTML/EPUB'
+complete -c scrynet -l dump -r -d 'Dump URL content'
+complete -c scrynet -l json -d 'JSON output for --dump'
+complete -c scrynet -l format -r -a 'md html epub' -d 'Export format'
+complete -c scrynet -l import-bookmarks -r -F -d 'Import bookmarks file'
+complete -c scrynet -l export-bookmarks -r -a 'json html' -d 'Export bookmarks format'
+complete -c scrynet -l bookmark-format -r -a 'json html' -d 'Bookmark import format'
+complete -c scrynet -l completions -r -a 'bash zsh fish' -d 'Print shell completion'
+complete -c scrynet -l man -d 'Print man page'

@@ -49,6 +49,16 @@ export const BUILTIN_TRACKING_PARAMS: readonly string[] = [
   "twclid",
 ];
 
+const ExtractorSchema = z
+  .object({
+    module: z.string().min(1).optional(),
+    command: z.string().min(1).optional(),
+    args: z.array(z.string()).optional(),
+  })
+  .refine((value) => (value.module !== undefined) !== (value.command !== undefined), {
+    message: "extractor requires exactly one of module or command",
+  });
+
 const SiteOverrideSchema = z.object({
   headless: z.boolean().optional(),
   mirror: z.boolean().optional(),
@@ -100,7 +110,14 @@ const ConfigFileSchema = SectionSchema.extend({
   keymap: z.record(z.string(), z.string()).optional(),
   readerMode: z.enum(["reader", "full"]).optional(),
   sites: z.record(z.string(), SiteOverrideSchema).optional(),
+  extractor: ExtractorSchema.optional(),
 });
+
+export interface ExtractorConfig {
+  readonly module?: string;
+  readonly command?: string;
+  readonly args?: readonly string[];
+}
 
 export interface SiteOverride {
   readonly headless?: boolean;
@@ -138,6 +155,7 @@ export interface ScrynetConfig {
   readonly sites: Record<string, SiteOverride>;
   readonly images: "auto" | "off";
   readonly privateMode?: boolean;
+  readonly extractor: ExtractorConfig | null;
 }
 
 export function defaultConfig(): ScrynetConfig {
@@ -163,6 +181,7 @@ export function defaultConfig(): ScrynetConfig {
     readerMode: "reader",
     sites: {},
     images: "auto",
+    extractor: null,
   };
 }
 
@@ -268,6 +287,14 @@ export function parseConfig(raw: unknown): ScrynetConfig {
   const parsed = result.data;
   const keymap = validateKeymap(parsed.keymap);
   const sites = validateSiteOverrides(parsed.sites);
+  const extractor: ExtractorConfig | null =
+    parsed.extractor === undefined
+      ? null
+      : {
+          ...(parsed.extractor.module === undefined ? {} : { module: parsed.extractor.module }),
+          ...(parsed.extractor.command === undefined ? {} : { command: parsed.extractor.command }),
+          ...(parsed.extractor.args === undefined ? {} : { args: [...parsed.extractor.args] }),
+        };
   return {
     userAgent: parsed.userAgent ?? base.userAgent,
     fetch: {
@@ -299,6 +326,7 @@ export function parseConfig(raw: unknown): ScrynetConfig {
     readerMode: parsed.readerMode ?? base.readerMode,
     sites,
     images: base.images,
+    extractor,
   };
 }
 

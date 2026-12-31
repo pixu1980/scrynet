@@ -38,6 +38,14 @@ describe("parseCliArgs", () => {
       help: true,
       version: false,
       exportUrl: null,
+      dumpUrl: null,
+      json: false,
+      format: "md",
+      exportBookmarks: null,
+      importBookmarksFile: null,
+      bookmarkFormat: null,
+      completions: null,
+      man: false,
       url: null,
     });
     expect(parseCliArgs(["-v"])).toMatchObject({ version: true });

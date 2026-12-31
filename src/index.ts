@@ -1,17 +1,27 @@
 #!/usr/bin/env node
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { completionScript, manPageText } from "./cli/completions.js";
 import { loadConfig, type ScrynetConfig } from "./config/config.js";
+import { type ExportFormat, renderExport } from "./export/formats.js";
 import { type LoadedPage, loadPage } from "./fetch/pipeline.js";
 import { detectImageProtocol, wrapTmuxPassthrough } from "./render/images.js";
 import { articleToMarkdown } from "./render/markdown.js";
 import {
   applyClearOnExit,
   effectiveConfig,
+  exportBookmarksHtml,
+  exportBookmarksJson,
+  loadBookmarks,
   loadSession,
   loadSettings,
+  mergeBookmarks,
+  parseBookmarksHtml,
+  parseBookmarksJson,
   type SessionState,
+  saveBookmarks,
 } from "./state/state.js";
 import { App } from "./tui/app.js";
 import { runStartupSplash, type StartupOutput } from "./tui/startup.js";
@@ -22,6 +32,14 @@ export interface CliArgs {
   readonly help: boolean;
   readonly version: boolean;
   readonly exportUrl: string | null;
+  readonly dumpUrl: string | null;
+  readonly json: boolean;
+  readonly format: ExportFormat;
+  readonly exportBookmarks: "json" | "html" | null;
+  readonly importBookmarksFile: string | null;
+  readonly bookmarkFormat: "json" | "html" | null;
+  readonly completions: "bash" | "zsh" | "fish" | null;
+  readonly man: boolean;
   readonly url: string | null;
 }
 
@@ -45,14 +63,23 @@ Clean terminal browser: fetch a page over HTTP, strip ads and trackers,
 extract the readable content and render it as markdown.
 
 Options:
-  --export <url>   print the cleaned markdown to stdout and exit
-  --version, -v    print the version
-  --help, -h       show this help
+  --export <url>              print cleaned markdown/HTML/EPUB to stdout and exit
+  --dump <url> [--json]       dump page content; --json prints structured fields
+  --format <md|html|epub>     export format for --export/--dump
+  --import-bookmarks <file>   import bookmarks from JSON or Netscape HTML
+  --export-bookmarks <fmt>    print bookmarks as json or html
+  --bookmark-format <fmt>     force bookmark import format json|html
+  --completions <shell>       print bash, zsh or fish completion script
+  --man                       print the scrynet man page
+  --version, -v               print the version
+  --help, -h                  show this help
 
 TUI keys:
-  o open · / search (n/N next) · j/k d/u g/G scroll · b/f back/forward
-  m bookmark · v bookmarks · t new tab · w close tab · ]/[ switch tab
-  s settings · E export markdown · 1-9 follow link · ? help · q quit
+  Ctrl-K palette · o open URL · / Ctrl-F find · j/k d/u g/G scroll
+  b/f back/forward · r reload · R reader/full · m bookmark · v bookmarks
+  H history · s settings · E export · L/l read later · y copy link
+  O open browser · C/c code/table blocks · P private tab · t/w/]/[ tabs
+  1-9 follow link · ? help · q quit
 `;
 
 /** Parse process arguments; throws on unknown or incomplete options. */
@@ -60,19 +87,46 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
   let help = false;
   let version = false;
   let exportUrl: string | null = null;
+  let dumpUrl: string | null = null;
+  let json = false;
+  let format: ExportFormat = "md";
+  let exportBookmarks: "json" | "html" | null = null;
+  let importBookmarksFile: string | null = null;
+  let bookmarkFormat: "json" | "html" | null = null;
+  let completions: "bash" | "zsh" | "fish" | null = null;
+  let man = false;
   let url: string | null = null;
+  const valueAfter = (index: number, flag: string): string => {
+    const value = argv[index + 1];
+    if (value === undefined || value.startsWith("-")) {
+      throw new Error(`Missing value after ${flag}`);
+    }
+    return value;
+  };
+  const parseFormat = (value: string): ExportFormat => {
+    if (value !== "md" && value !== "html" && value !== "epub") {
+      throw new Error(`Unsupported export format: ${value}`);
+    }
+    return value;
+  };
+  const parseBookmarkFormat = (value: string): "json" | "html" => {
+    if (value !== "json" && value !== "html") {
+      throw new Error(`Unsupported bookmark format: ${value}`);
+    }
+    return value;
+  };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index] ?? "";
     if (arg === "--help" || arg === "-h") {
       help = true;
     } else if (arg === "--version" || arg === "-v") {
       version = true;
+    } else if (arg === "--json") {
+      json = true;
+    } else if (arg === "--man") {
+      man = true;
     } else if (arg === "--export") {
-      const value = argv[index + 1];
-      if (value === undefined || value.startsWith("-")) {
-        throw new Error("Missing URL after --export");
-      }
-      exportUrl = value;
+      exportUrl = valueAfter(index, "--export");
       index += 1;
     } else if (arg.startsWith("--export=")) {
       const value = arg.slice("--export=".length);
@@ -80,6 +134,48 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
         throw new Error("Missing URL after --export");
       }
       exportUrl = value;
+    } else if (arg === "--dump") {
+      dumpUrl = valueAfter(index, "--dump");
+      index += 1;
+    } else if (arg.startsWith("--dump=")) {
+      const value = arg.slice("--dump=".length);
+      if (value.length === 0) {
+        throw new Error("Missing URL after --dump");
+      }
+      dumpUrl = value;
+    } else if (arg === "--format") {
+      format = parseFormat(valueAfter(index, "--format"));
+      index += 1;
+    } else if (arg.startsWith("--format=")) {
+      format = parseFormat(arg.slice("--format=".length));
+    } else if (arg === "--export-bookmarks") {
+      exportBookmarks = parseBookmarkFormat(valueAfter(index, "--export-bookmarks"));
+      index += 1;
+    } else if (arg.startsWith("--export-bookmarks=")) {
+      exportBookmarks = parseBookmarkFormat(arg.slice("--export-bookmarks=".length));
+    } else if (arg === "--import-bookmarks") {
+      importBookmarksFile = valueAfter(index, "--import-bookmarks");
+      index += 1;
+    } else if (arg.startsWith("--import-bookmarks=")) {
+      importBookmarksFile = arg.slice("--import-bookmarks=".length);
+    } else if (arg === "--bookmark-format") {
+      bookmarkFormat = parseBookmarkFormat(valueAfter(index, "--bookmark-format"));
+      index += 1;
+    } else if (arg.startsWith("--bookmark-format=")) {
+      bookmarkFormat = parseBookmarkFormat(arg.slice("--bookmark-format=".length));
+    } else if (arg === "--completions") {
+      const value = valueAfter(index, "--completions");
+      if (value !== "bash" && value !== "zsh" && value !== "fish") {
+        throw new Error(`Unsupported shell: ${value}`);
+      }
+      completions = value;
+      index += 1;
+    } else if (arg.startsWith("--completions=")) {
+      const value = arg.slice("--completions=".length);
+      if (value !== "bash" && value !== "zsh" && value !== "fish") {
+        throw new Error(`Unsupported shell: ${value}`);
+      }
+      completions = value;
     } else if (arg.startsWith("-")) {
       throw new Error(`Unknown option: ${arg}`);
     } else if (url === null) {
@@ -88,7 +184,20 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
       throw new Error(`Unexpected argument: ${arg}`);
     }
   }
-  return { help, version, exportUrl, url };
+  return {
+    help,
+    version,
+    exportUrl,
+    dumpUrl,
+    json,
+    format,
+    exportBookmarks,
+    importBookmarksFile,
+    bookmarkFormat,
+    completions,
+    man,
+    url,
+  };
 }
 
 /** Run the CLI; resolves with the process exit code. */
@@ -117,16 +226,76 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
     write(`${VERSION}\n`);
     return 0;
   }
+  if (args.man) {
+    write(manPageText());
+    return 0;
+  }
+  if (args.completions !== null) {
+    write(completionScript(args.completions));
+    return 0;
+  }
+  if (args.exportBookmarks !== null) {
+    const bookmarks = loadBookmarks(env, home);
+    write(
+      `${args.exportBookmarks === "html" ? exportBookmarksHtml(bookmarks) : exportBookmarksJson(bookmarks)}\n`,
+    );
+    return 0;
+  }
+  if (args.importBookmarksFile !== null) {
+    try {
+      const text = readFileSync(args.importBookmarksFile, "utf8");
+      const format =
+        args.bookmarkFormat ?? (/\.html?$/i.test(args.importBookmarksFile) ? "html" : "json");
+      const incoming = format === "html" ? parseBookmarksHtml(text) : parseBookmarksJson(text);
+      const merged = mergeBookmarks(loadBookmarks(env, home), incoming);
+      saveBookmarks(merged, env, home);
+      write(`Imported ${incoming.length} bookmarks\n`);
+      return 0;
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      writeError(`scrynet: ${reason}\n`);
+      return 1;
+    }
+  }
 
-  if (args.exportUrl !== null) {
+  if (args.exportUrl !== null || args.dumpUrl !== null) {
+    const targetUrl = args.dumpUrl ?? args.exportUrl;
+    if (targetUrl === null) {
+      return 2;
+    }
     try {
       const config = loadConfig(env, home);
       const settings = loadSettings(env, home, config);
-      const page = await loadPageImpl(args.exportUrl, effectiveConfig(config, settings));
+      const page = await loadPageImpl(targetUrl, effectiveConfig(config, settings, targetUrl));
       if (page.warning !== undefined) {
         writeError(`scrynet: warning: ${page.warning}\n`);
       }
-      write(`${articleToMarkdown(page.article)}\n`);
+      const markdown = articleToMarkdown(page.article);
+      if (args.dumpUrl !== null && args.json) {
+        const source = page.source ?? (page.usedHeadless ? "headless" : "http");
+        write(
+          `${JSON.stringify({
+            url: page.url,
+            title: page.article.title,
+            markdown,
+            text: page.article.text,
+            links: page.article.links,
+            images: page.article.images,
+            source,
+          })}\n`,
+        );
+        return 0;
+      }
+      if (args.format === "md") {
+        write(`${markdown}\n`);
+      } else {
+        const content = renderExport(args.format, markdown, page.article.title, page.url);
+        if (typeof content === "string") {
+          write(content);
+        } else {
+          write(content.toString("latin1"));
+        }
+      }
       return 0;
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);

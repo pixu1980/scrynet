@@ -88,7 +88,15 @@ async function waitForHost(
 
 function isHtmlType(contentType: string): boolean {
   const type = contentType.split(";")[0]?.trim().toLowerCase() ?? "";
-  return type === "text/html" || type === "application/xhtml+xml" || type === "";
+  return (
+    type === "text/html" ||
+    type === "application/xhtml+xml" ||
+    type === "application/rss+xml" ||
+    type === "application/atom+xml" ||
+    type === "application/xml" ||
+    type === "text/xml" ||
+    type === ""
+  );
 }
 
 /** Fetch a page as text over plain HTTP. Never executes page scripts. */

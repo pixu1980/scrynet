@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import { type ScrynetConfig, validateSiteOverrides } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { ExportFormat } from "../export/formats.js";
+import type { FeedLink } from "../extract/feed.js";
 import type { PageImage, PageLink } from "../extract/readability.js";
 import { clearCache } from "../fetch/cache.js";
 import { fetchImage } from "../fetch/image.js";
@@ -79,6 +80,7 @@ import {
   toggleBookmark,
 } from "../state/state.js";
 import { paintRole, resolveTheme, type Theme, type ThemeName } from "../theme.js";
+import { openTextExternal } from "./editor.js";
 import { defaultWriteExport } from "./export.js";
 import { openInBrowser } from "./external.js";
 import { actionForKey, type KeyAction, resolveKeymap, validateKeymap } from "./keymap.js";
@@ -187,6 +189,7 @@ export interface TabView {
   readonly loading: boolean;
   readonly loadingUrl: string;
   readonly private: boolean;
+  readonly feeds: readonly FeedLink[];
 }
 
 interface Position {
@@ -260,6 +263,7 @@ interface Tab {
   closed: boolean;
   private: boolean;
   imagesSetting: "auto" | "off";
+  feeds: FeedLink[];
 }
 
 interface PaletteItem {
@@ -278,6 +282,11 @@ export interface AppOptions {
   readonly clipboard?: (text: string) => void;
   readonly clipboardReader?: () => void;
   readonly opener?: (url: string) => void | Promise<void>;
+  readonly externalRunner?: (
+    command: string,
+    args: readonly string[],
+    input?: string,
+  ) => void | Promise<void>;
   readonly env?: NodeJS.ProcessEnv;
   readonly home?: string;
   readonly width?: number;
@@ -417,6 +426,7 @@ function blankTab(privateMode = false): Tab {
     closed: false,
     private: privateMode,
     imagesSetting: "auto",
+    feeds: [],
   };
 }
 
@@ -438,6 +448,9 @@ export class App {
   private readonly clipboard: (text: string) => void;
   private readonly clipboardReader: () => void;
   private readonly opener: ((url: string) => void | Promise<void>) | undefined;
+  private readonly externalRunner:
+    | ((command: string, args: readonly string[], input?: string) => void | Promise<void>)
+    | undefined;
   private keymap: Record<KeyAction, string>;
   private paletteQuery = "";
   private paletteIndex = 0;
@@ -526,6 +539,7 @@ export class App {
     this.clipboard = options.clipboard ?? (() => {});
     this.clipboardReader = options.clipboardReader ?? (() => {});
     this.opener = options.opener;
+    this.externalRunner = options.externalRunner;
     this.keymap = resolveKeymap(this.settingsValue.keymap);
     this.bookmarks = loadBookmarks(this.env, this.home);
     this.historyEntries = loadHistory(this.env, this.home);
@@ -853,6 +867,7 @@ export class App {
     tab.matchIndex = 0;
     tab.links = content.links;
     tab.images = [];
+    tab.feeds = [];
     tab.source = undefined;
     tab.fromCache = false;
     tab.notice = "";
@@ -977,6 +992,7 @@ export class App {
     tab.matchIndex = 0;
     tab.links = [...loaded.article.links];
     tab.images = [...loaded.article.images];
+    tab.feeds = loaded.feeds === undefined ? [] : [...loaded.feeds];
     tab.source = loaded.source;
     tab.fromCache = loaded.fromCache === true;
 
@@ -1049,6 +1065,7 @@ export class App {
     tab.markdown = snapshot.markdown;
     tab.links = [...snapshot.links];
     tab.images = [...snapshot.images];
+    tab.feeds = [];
     tab.source = snapshot.source;
     tab.fromCache = snapshot.fromCache;
     tab.imagesSetting = snapshot.imagesSetting ?? this.settingsValue.images;
@@ -1529,6 +1546,16 @@ export class App {
         run: () => void this.openExternalUrl(),
       },
       {
+        label: "Open in editor",
+        hint: "external $VISUAL/$EDITOR",
+        run: () => void this.openExternalText("editor"),
+      },
+      {
+        label: "Open in pager",
+        hint: "external $PAGER",
+        run: () => void this.openExternalText("pager"),
+      },
+      {
         label: "Clear cache",
         hint: "remove cached pages",
         run: () => this.runSettingAction("clearCache"),
@@ -1577,6 +1604,16 @@ export class App {
         run: () => {
           const tab = this.tab;
           this.enqueueTab(tab, () => this.navigate(tab, bookmark.url, { push: true }));
+        },
+      });
+    }
+    for (const feed of this.tab.feeds) {
+      items.push({
+        label: `Feed: ${feed.title}`,
+        hint: feed.url,
+        run: () => {
+          const tab = this.tab;
+          this.enqueueTab(tab, () => this.navigate(tab, feed.url, { push: true }));
         },
       });
     }
@@ -1941,6 +1978,7 @@ export class App {
     tab.matchIndex = 0;
     tab.links = [...entry.links];
     tab.images = [...entry.images];
+    tab.feeds = [];
     tab.source = undefined;
     tab.fromCache = false;
     tab.notice = "Offline copy";
@@ -2135,6 +2173,23 @@ export class App {
     }
   }
 
+  private async openExternalText(mode: "editor" | "pager"): Promise<void> {
+    const tab = this.tab;
+    if (tab.markdown.length === 0) {
+      this.message = "Nothing to open externally";
+      return;
+    }
+    try {
+      const command = await openTextExternal(tab.markdown, tab.title, mode, {
+        env: this.env,
+        ...(this.externalRunner === undefined ? {} : { runner: this.externalRunner }),
+      });
+      this.message = `Opened in ${mode}: ${command}`;
+    } catch (error) {
+      this.message = `External ${mode} failed: ${error instanceof Error ? error.message : String(error)}`;
+    }
+  }
+
   private runAction(action: KeyAction): void {
     switch (action) {
       case "open":
@@ -2248,6 +2303,12 @@ export class App {
         return;
       case "readLaterList":
         this.openReadLaterList();
+        return;
+      case "editor":
+        void this.openExternalText("editor");
+        return;
+      case "pager":
+        void this.openExternalText("pager");
         return;
     }
   }

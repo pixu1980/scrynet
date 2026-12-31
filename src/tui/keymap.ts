@@ -34,6 +34,8 @@ export const KEY_ACTIONS = [
   "prevMatch",
   "nextBlock",
   "readLaterList",
+  "editor",
+  "pager",
 ] as const;
 
 export type KeyAction = (typeof KEY_ACTIONS)[number];
@@ -72,6 +74,8 @@ export const DEFAULT_KEYMAP: Record<KeyAction, string> = {
   prevMatch: "N",
   nextBlock: "C",
   readLaterList: "l",
+  editor: "e",
+  pager: "p",
 };
 
 const NAMED_KEYS: readonly KeyName[] = [

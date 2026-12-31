@@ -1,0 +1,69 @@
+SCRYNET(1)                       User Commands                      SCRYNET(1)
+
+NAME
+       scrynet - terminal browser that fetches clean, tracker-free markdown
+
+SYNOPSIS
+       scrynet [options] [url]
+       scrynet --export <url> [--format md|html|epub]
+       scrynet --dump <url> [--json]
+       scrynet --import-bookmarks <file> [--bookmark-format json|html]
+       scrynet --export-bookmarks <json|html>
+       scrynet --completions <bash|zsh|fish>
+       scrynet --man
+
+DESCRIPTION
+       ScryNet fetches pages over plain HTTP(S), strips ads and trackers,
+       extracts readable content and renders clean markdown with tabs,
+       history, bookmarks, read later, private tabs, find, command palette
+       and optional image protocols.
+
+OPTIONS
+       --export <url>
+              Print cleaned markdown (or --format html/epub) and exit.
+
+       --dump <url>
+              Print page content; with --json print url, title, markdown,
+              text, links, images and source as JSON.
+
+       --format <md|html|epub>
+              Select export format for --export/--dump.
+
+       --import-bookmarks <file>
+              Import JSON or Netscape HTML bookmarks into state.
+
+       --export-bookmarks <json|html>
+              Print bookmarks in the selected format.
+
+       --bookmark-format <json|html>
+              Override import format detection.
+
+       --completions <bash|zsh|fish>
+              Print shell completion script.
+
+       --man Print this man page.
+
+       --version, -v
+              Print version.
+
+       --help, -h
+              Show usage.
+
+TUI KEYS
+       Ctrl-K palette; o open URL; / or Ctrl-F find bar; j/k d/u g/G scroll;
+       b/f back/forward; r reload; R reader/full; m bookmark; v bookmarks;
+       H history; s settings; E export markdown; L/l read later; y copy link;
+       O open in browser; C/c code/table blocks; P private tab; t/w/]/[ tabs;
+       q quit; ? help.
+
+FILES
+       ~/.config/scrynet/config.json
+       ~/.local/state/scrynet/{history,bookmarks,session,settings,readlater}.json
+       ~/.local/state/scrynet/cache and image-cache
+
+ENVIRONMENT
+       XDG_CONFIG_HOME, XDG_STATE_HOME, NO_COLOR, TERM, TMUX, VISUAL, EDITOR,
+       PAGER
+
+SEE ALSO
+       README.md, PRIVACY.md, SECURITY.md
