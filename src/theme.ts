@@ -175,3 +175,23 @@ export function paintRole(theme: Theme, role: ThemeRole, text: string): string {
 export function paintSurface(theme: Theme, text: string): string {
   return paintRole(theme, "surface", text);
 }
+
+function relativeLuminance(hex: string): number {
+  const clean = hex.replace(/^#/, "");
+  const channels = [0, 2, 4].map(
+    (offset) => Number.parseInt(clean.slice(offset, offset + 2), 16) / 255,
+  );
+  const linear = channels.map((channel) =>
+    channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4,
+  );
+  return 0.2126 * (linear[0] ?? 0) + 0.7152 * (linear[1] ?? 0) + 0.0722 * (linear[2] ?? 0);
+}
+
+/** WCAG contrast ratio between two #RRGGBB colors. */
+export function contrastRatio(foreground: string, background: string): number {
+  const first = relativeLuminance(foreground);
+  const second = relativeLuminance(background);
+  const lighter = Math.max(first, second);
+  const darker = Math.min(first, second);
+  return (lighter + 0.05) / (darker + 0.05);
+}

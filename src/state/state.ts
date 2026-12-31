@@ -629,6 +629,7 @@ export interface SettingsState {
   readonly clearCacheOnExit: boolean;
   readonly clearHistoryOnExit: boolean;
   readonly clearSessionOnExit: boolean;
+  readonly screenReader: boolean;
 }
 
 function nearestChoice<T extends string | number>(
@@ -704,6 +705,7 @@ export function defaultSettings(config: ScrynetConfig = defaultConfig()): Settin
     clearCacheOnExit: false,
     clearHistoryOnExit: false,
     clearSessionOnExit: false,
+    screenReader: false,
   };
 }
 
@@ -750,6 +752,7 @@ function parseSettings(raw: unknown, config: ScrynetConfig): SettingsState {
       typeof raw.clearSessionOnExit === "boolean"
         ? raw.clearSessionOnExit
         : base.clearSessionOnExit,
+    screenReader: typeof raw.screenReader === "boolean" ? raw.screenReader : base.screenReader,
   };
 }
 

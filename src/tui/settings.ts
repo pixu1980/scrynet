@@ -35,6 +35,7 @@ export type SettingId =
   | "clearCacheOnExit"
   | "clearHistoryOnExit"
   | "clearSessionOnExit"
+  | "screenReader"
   | "headless"
   | "mirror"
   | "timeoutPreset"
@@ -200,6 +201,14 @@ export function settingsRows(
       Object.keys(s.keymap).length === 0 ? "defaults" : JSON.stringify(s.keymap),
       "JSON action-to-key overrides (Enter to edit)",
       "text",
+    ),
+    row(
+      "Reading",
+      "screenReader",
+      "Screen reader line mode",
+      onOff(s.screenReader),
+      "show one document line at a time with line counter",
+      "toggle",
     ),
     row(
       "Privacy",

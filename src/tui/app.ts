@@ -313,18 +313,24 @@ const HELP_LINES = [
   "Judgment day for bloated browsers.",
   "tab spinner  loading is shown on the tab strip, not the address bar",
   "",
-  "o            open URL",
-  "/            search in page (Enter confirm, n/N next/prev)",
+  "o            open URL (history/bookmark suggestions, Tab accept, ↑↓ select)",
+  "Ctrl-K       command palette: actions, history, bookmarks, themes, data clears",
+  "/ Ctrl-F     find bar: live search, match counter, Enter confirm, n/N wrap, Esc clear",
   "j/k d/u g/G  scroll line / page / top / bottom",
   "b/f          back / forward",
-  "m            toggle bookmark",
-  "v            bookmarks list",
-  "s            settings: appearance, content, network, data (top-right ⚙)",
+  "r            reload · R toggle reader/full page mode",
+  "m            toggle bookmark · v bookmarks manager (filter/rename/folder/delete)",
+  "H            history manager (filter/open/delete)",
+  "s            settings: appearance, content, reading, network, data, privacy (top-right ⚙)",
   "↑↓ PgUp/PgDn  settings rows · ←→ change · Enter/Space activate · Esc close",
   "⌂            site root (click home icon or site name)",
-  "E            export markdown to file",
+  "E            export markdown (palette: export Markdown / HTML / EPUB)",
+  "L / l        save or remove read later / open read later offline list",
+  "y / O        copy focused link URL / open focused link in system browser",
+  "C / c        focus next code/table block / copy focused or visible block",
   "Tab/S-Tab    focus next / previous link",
   "Enter        open focused link (or 1-9 numbered link)",
+  "P            new private tab (no history, cache or session persistence)",
   "t w ] [      new tab / close tab / next tab / prev tab",
   "q            quit",
 ];
@@ -643,10 +649,16 @@ export class App {
   }
 
   private viewportRows(): number {
+    if (this.settingsValue.screenReader) {
+      return 1;
+    }
     return Math.max(1, this.height - 6);
   }
 
   private imageRows(imagesSetting: "auto" | "off" = this.settingsValue.images): number {
+    if (this.settingsValue.screenReader) {
+      return 0;
+    }
     return this.protocolValue === "none" || imagesSetting === "off" ? 0 : IMAGE_ROWS;
   }
 
@@ -655,7 +667,8 @@ export class App {
     images: readonly PageImage[],
     imagesSetting: "auto" | "off" = this.settingsValue.images,
   ): DocLine[] {
-    const imagesOff = imagesSetting === "off";
+    const effectiveImages = this.settingsValue.screenReader ? "off" : imagesSetting;
+    const imagesOff = effectiveImages === "off";
     return buildDocument(markdown, this.contentWidth(), imagesOff ? [] : images, {
       imageRows: this.imageRows(imagesSetting),
       ...(imagesOff ? { imageBoxes: new Map() } : { imageBoxes: this.imageBoxes }),
@@ -3265,6 +3278,9 @@ export class App {
     if (preview !== null) {
       parts.push(`link ${preview}`);
     }
+    if (this.settingsValue.screenReader && tab.doc.length > 0) {
+      parts.push(`line ${tab.scroll + 1}/${tab.doc.length}`);
+    }
     const max = this.maxScroll();
     const percent = max === 0 ? 100 : Math.round((tab.scroll / max) * 100);
     parts.push(`${percent}%`);
@@ -3528,7 +3544,11 @@ export class App {
         tab.imagesSetting = effectiveConfig(this.baseConfig, normalized, tab.url).images;
       }
     }
-    if (previous.lineWidth !== normalized.lineWidth || previous.images !== normalized.images) {
+    if (
+      previous.lineWidth !== normalized.lineWidth ||
+      previous.images !== normalized.images ||
+      previous.screenReader !== normalized.screenReader
+    ) {
       this.reflowTabs();
     }
   }
@@ -3657,6 +3677,10 @@ export class App {
     }
     if (id === "clearSessionOnExit") {
       this.updateSettings({ clearSessionOnExit: !this.settingsValue.clearSessionOnExit });
+      return;
+    }
+    if (id === "screenReader") {
+      this.updateSettings({ screenReader: !this.settingsValue.screenReader });
       return;
     }
     if (id === "headless") {
