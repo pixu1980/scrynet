@@ -31,6 +31,10 @@ export type SettingId =
   | "searchEngine"
   | "readerMode"
   | "keymap"
+  | "siteOverrides"
+  | "clearCacheOnExit"
+  | "clearHistoryOnExit"
+  | "clearSessionOnExit"
   | "headless"
   | "mirror"
   | "timeoutPreset"
@@ -197,6 +201,38 @@ export function settingsRows(
       "JSON action-to-key overrides (Enter to edit)",
       "text",
     ),
+    row(
+      "Privacy",
+      "siteOverrides",
+      "Site overrides",
+      Object.keys(s.siteOverrides).length === 0 ? "none" : JSON.stringify(s.siteOverrides),
+      "JSON hostname -> {headless,mirror,images,trackerStripping} (Enter to edit)",
+      "text",
+    ),
+    row(
+      "Privacy",
+      "clearCacheOnExit",
+      "Clear cache on exit",
+      onOff(s.clearCacheOnExit),
+      "remove cached pages when scrynet exits",
+      "toggle",
+    ),
+    row(
+      "Privacy",
+      "clearHistoryOnExit",
+      "Clear history on exit",
+      onOff(s.clearHistoryOnExit),
+      "remove history when scrynet exits",
+      "toggle",
+    ),
+    row(
+      "Privacy",
+      "clearSessionOnExit",
+      "Clear session on exit",
+      onOff(s.clearSessionOnExit),
+      "remove saved session when scrynet exits",
+      "toggle",
+    ),
   ];
   return rows;
 }
@@ -238,7 +274,10 @@ export function formatSettingRow(setting: SettingRow, editing: boolean, editValu
   if (setting.kind === "action") {
     return `${setting.label} — ${setting.description}`;
   }
-  if ((setting.id === "startPage" || setting.id === "keymap") && editing) {
+  if (
+    (setting.id === "startPage" || setting.id === "keymap" || setting.id === "siteOverrides") &&
+    editing
+  ) {
     return `${setting.label}: ${editValue}█ — Enter save · Esc cancel`;
   }
   return `${setting.label}: ${setting.value} — ${setting.description}`;

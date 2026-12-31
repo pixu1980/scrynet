@@ -135,7 +135,7 @@ describe("settings schema and persistence", () => {
       startPage: "blank",
       searchEngine: "duckduckgo",
       headless: true,
-      mirror: true,
+      mirror: false,
       timeoutPreset: "15s",
       rateLimitPreset: "1s",
       cacheTtlPreset: "1h",
@@ -248,7 +248,7 @@ describe("settings schema and persistence", () => {
     const effective = effectiveConfig(base, settings);
     expect(effective.headless.enabled).toBe(false);
     expect(effective.mirror.enabled).toBe(false);
-    expect(effective.fetch).toEqual({
+    expect(effective.fetch).toMatchObject({
       timeoutMs: 30000,
       rateLimitPerHostMs: 0,
       cacheTtlSeconds: 86400,

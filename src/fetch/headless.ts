@@ -1,5 +1,6 @@
 import { chromium } from "playwright-core";
 import type { ScrynetConfig } from "../config/config.js";
+import { assertPublicUrl, isPrivateHost, resolveHostDns } from "./ssrf.js";
 
 /** Known advertising and analytics hosts blocked in the headless path. */
 export const TRACKER_HOSTS: readonly string[] = [
@@ -61,6 +62,7 @@ export interface BrowserLike {
 
 export interface HeadlessDeps {
   readonly launch?: (options: { channel: string; headless: boolean }) => Promise<BrowserLike>;
+  readonly resolveHost?: (hostname: string) => Promise<string[]>;
 }
 
 async function defaultLaunch(options: {
@@ -78,6 +80,11 @@ export async function fetchWithHeadless(
   deps: HeadlessDeps = {},
 ): Promise<string> {
   const launch = deps.launch ?? defaultLaunch;
+  const resolveHost = deps.resolveHost ?? (deps.launch === undefined ? resolveHostDns : undefined);
+  await assertPublicUrl(url, {
+    label: "headless",
+    ...(resolveHost === undefined ? {} : { resolveHost }),
+  });
   let browser: BrowserLike;
   try {
     browser = await launch({ channel: "chrome", headless: true });
@@ -91,7 +98,13 @@ export async function fetchWithHeadless(
     const page = await browser.newPage({ userAgent: config.userAgent });
     await page.route("**/*", async (route) => {
       const request = route.request();
-      if (shouldBlockRequest(request.url(), request.resourceType())) {
+      let privateRequest = false;
+      try {
+        privateRequest = isPrivateHost(new URL(request.url()).hostname);
+      } catch {
+        privateRequest = true;
+      }
+      if (privateRequest || shouldBlockRequest(request.url(), request.resourceType())) {
         await route.abort();
       } else {
         await route.continue();

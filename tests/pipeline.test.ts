@@ -230,6 +230,11 @@ describe("fetchImage", () => {
   });
 });
 
+function mirrorConfig() {
+  const config = defaultConfig();
+  return { ...config, mirror: { ...config.mirror, enabled: true } };
+}
+
 describe("blocked pages and reader mirror", () => {
   beforeEach(() => {
     resetRateLimits();
@@ -251,7 +256,7 @@ describe("blocked pages and reader mirror", () => {
       async () => `<html><body><p>${"recovered ".repeat(80)}</p></body></html>`,
     );
     const fetchMirror = vi.fn(async () => "<p>mirror</p>");
-    const result = await loadPage("https://ex.com/blocked", defaultConfig(), {
+    const result = await loadPage("https://ex.com/blocked", mirrorConfig(), {
       fetchImpl,
       env: tempEnv(),
       home: "/home/u",
@@ -272,7 +277,7 @@ describe("blocked pages and reader mirror", () => {
       async (url: string) =>
         `<html><body><p>${"mirrored content ".repeat(60)} for ${url}</p></body></html>`,
     );
-    const result = await loadPage("https://ex.com/blocked", defaultConfig(), {
+    const result = await loadPage("https://ex.com/blocked", mirrorConfig(), {
       fetchImpl,
       env: tempEnv(),
       home: "/home/u",
@@ -288,7 +293,7 @@ describe("blocked pages and reader mirror", () => {
   });
 
   it("uses the mirror directly when headless is disabled", async () => {
-    const config = defaultConfig();
+    const config = mirrorConfig();
     const disabled = { ...config, headless: { ...config.headless, enabled: false } };
     const fetchImpl = vi.fn(
       async () => new Response("blocked", { status: 403 }),
@@ -340,9 +345,9 @@ describe("blocked pages and reader mirror", () => {
       fetchMirror,
       now: () => 5000,
     };
-    const first = await loadPage("https://ex.com/blocked", defaultConfig(), deps);
+    const first = await loadPage("https://ex.com/blocked", mirrorConfig(), deps);
     expect(first.source).toBe("mirror");
-    const second = await loadPage("https://ex.com/blocked", defaultConfig(), {
+    const second = await loadPage("https://ex.com/blocked", mirrorConfig(), {
       ...deps,
       now: () => 6000,
     });
@@ -356,7 +361,7 @@ describe("blocked pages and reader mirror", () => {
       async () => new Response("blocked", { status: 403 }),
     ) as unknown as typeof fetch;
     await expect(
-      loadPage("https://ex.com/blocked", defaultConfig(), {
+      loadPage("https://ex.com/blocked", mirrorConfig(), {
         fetchImpl,
         env: tempEnv(),
         home: "/home/u",

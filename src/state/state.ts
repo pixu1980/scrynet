@@ -1,7 +1,21 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { defaultConfig, type ScrynetConfig } from "../config/config.js";
+import {
+  defaultConfig,
+  hostnameForUrl,
+  normalizeSiteOverrides,
+  type ScrynetConfig,
+  type SiteOverride,
+} from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
 import { stripControlChars } from "../sanitize.js";
 import { isThemeName, type ThemeName } from "../theme.js";
@@ -611,6 +625,10 @@ export interface SettingsState {
   readonly cacheTtlPreset: CacheTtlPreset;
   readonly readerMode: ReaderModeSetting;
   readonly keymap: Record<string, string>;
+  readonly siteOverrides: Record<string, SiteOverride>;
+  readonly clearCacheOnExit: boolean;
+  readonly clearHistoryOnExit: boolean;
+  readonly clearSessionOnExit: boolean;
 }
 
 function nearestChoice<T extends string | number>(
@@ -682,6 +700,10 @@ export function defaultSettings(config: ScrynetConfig = defaultConfig()): Settin
     cacheTtlPreset: cacheTtlPresetFor(config.fetch.cacheTtlSeconds),
     readerMode: "reader",
     keymap: { ...config.keymap },
+    siteOverrides: { ...config.sites },
+    clearCacheOnExit: false,
+    clearHistoryOnExit: false,
+    clearSessionOnExit: false,
   };
 }
 
@@ -714,6 +736,20 @@ function parseSettings(raw: unknown, config: ScrynetConfig): SettingsState {
     cacheTtlPreset: oneOf(raw.cacheTtlPreset, CACHE_TTL_CHOICES, base.cacheTtlPreset),
     readerMode: oneOf(raw.readerMode, READER_MODE_CHOICES, base.readerMode),
     keymap: raw.keymap === undefined ? { ...base.keymap } : normalizeKeymap(raw.keymap),
+    siteOverrides:
+      raw.siteOverrides === undefined
+        ? { ...base.siteOverrides }
+        : normalizeSiteOverrides(raw.siteOverrides),
+    clearCacheOnExit:
+      typeof raw.clearCacheOnExit === "boolean" ? raw.clearCacheOnExit : base.clearCacheOnExit,
+    clearHistoryOnExit:
+      typeof raw.clearHistoryOnExit === "boolean"
+        ? raw.clearHistoryOnExit
+        : base.clearHistoryOnExit,
+    clearSessionOnExit:
+      typeof raw.clearSessionOnExit === "boolean"
+        ? raw.clearSessionOnExit
+        : base.clearSessionOnExit,
   };
 }
 
@@ -739,8 +775,13 @@ export function saveSettings(
 }
 
 /** Merge settings overrides over the base config for live/reloaded behaviour. */
-export function effectiveConfig(base: ScrynetConfig, settings: SettingsState): ScrynetConfig {
-  return {
+export function effectiveConfig(
+  base: ScrynetConfig,
+  settings: SettingsState,
+  url?: string,
+): ScrynetConfig {
+  const sites: Record<string, SiteOverride> = { ...base.sites, ...settings.siteOverrides };
+  const baseResult: ScrynetConfig = {
     ...base,
     fetch: {
       ...base.fetch,
@@ -751,6 +792,32 @@ export function effectiveConfig(base: ScrynetConfig, settings: SettingsState): S
     headless: { ...base.headless, enabled: settings.headless },
     mirror: { ...base.mirror, enabled: settings.mirror },
     readerMode: settings.readerMode,
+    sites,
+    images: settings.images,
+  };
+  if (url === undefined) {
+    return baseResult;
+  }
+  const host = hostnameForUrl(url);
+  if (host === null) {
+    return baseResult;
+  }
+  const override = sites[host];
+  if (override === undefined) {
+    return baseResult;
+  }
+  return {
+    ...baseResult,
+    headless: {
+      ...baseResult.headless,
+      ...(override.headless === undefined ? {} : { enabled: override.headless }),
+    },
+    mirror: {
+      ...baseResult.mirror,
+      ...(override.mirror === undefined ? {} : { enabled: override.mirror }),
+    },
+    images: override.images ?? baseResult.images,
+    trackingParams: override.trackerStripping === false ? [] : base.trackingParams,
   };
 }
 
@@ -785,4 +852,28 @@ export function clearSettings(
   home: string = homedir(),
 ): void {
   clearStateFile(env, home, "settings.json");
+}
+
+/** Apply the configurable clear-on-exit privacy settings. */
+export function applyClearOnExit(
+  settings: SettingsState,
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): void {
+  if (settings.clearCacheOnExit) {
+    const dir = join(resolveStateDir(env, home), "cache");
+    try {
+      if (existsSync(dir)) {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    } catch {
+      // Best effort.
+    }
+  }
+  if (settings.clearHistoryOnExit) {
+    clearHistory(env, home);
+  }
+  if (settings.clearSessionOnExit) {
+    clearSession(env, home);
+  }
 }

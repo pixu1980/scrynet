@@ -49,12 +49,21 @@ export const BUILTIN_TRACKING_PARAMS: readonly string[] = [
   "twclid",
 ];
 
+const SiteOverrideSchema = z.object({
+  headless: z.boolean().optional(),
+  mirror: z.boolean().optional(),
+  images: z.enum(["auto", "off"]).optional(),
+  trackerStripping: z.boolean().optional(),
+});
+
 const SectionSchema = z.object({
   fetch: z
     .object({
       timeoutMs: z.number().int().positive(),
       rateLimitPerHostMs: z.number().int().nonnegative(),
       cacheTtlSeconds: z.number().int().nonnegative(),
+      cacheMaxEntries: z.number().int().positive(),
+      cacheMaxBytes: z.number().int().positive(),
     })
     .partial()
     .optional(),
@@ -85,7 +94,15 @@ const ConfigFileSchema = SectionSchema.extend({
   trackingParams: z.array(z.string()).optional(),
   keymap: z.record(z.string(), z.string()).optional(),
   readerMode: z.enum(["reader", "full"]).optional(),
+  sites: z.record(z.string(), SiteOverrideSchema).optional(),
 });
+
+export interface SiteOverride {
+  readonly headless?: boolean;
+  readonly mirror?: boolean;
+  readonly images?: "auto" | "off";
+  readonly trackerStripping?: boolean;
+}
 
 export interface ScrynetConfig {
   readonly userAgent: string;
@@ -93,6 +110,8 @@ export interface ScrynetConfig {
     readonly timeoutMs: number;
     readonly rateLimitPerHostMs: number;
     readonly cacheTtlSeconds: number;
+    readonly cacheMaxEntries: number;
+    readonly cacheMaxBytes: number;
   };
   readonly headless: {
     readonly enabled: boolean;
@@ -106,19 +125,116 @@ export interface ScrynetConfig {
   readonly trackingParams: readonly string[];
   readonly keymap: Record<string, string>;
   readonly readerMode: "reader" | "full";
+  readonly sites: Record<string, SiteOverride>;
+  readonly images: "auto" | "off";
+  readonly privateMode?: boolean;
 }
 
 export function defaultConfig(): ScrynetConfig {
   return {
     userAgent: `scrynet/${VERSION}`,
-    fetch: { timeoutMs: 15000, rateLimitPerHostMs: 1000, cacheTtlSeconds: 3600 },
+    fetch: {
+      timeoutMs: 15000,
+      rateLimitPerHostMs: 1000,
+      cacheTtlSeconds: 3600,
+      cacheMaxEntries: 200,
+      cacheMaxBytes: 25 * 1024 * 1024,
+    },
     headless: { enabled: true, thresholdChars: 300 },
-    mirror: { enabled: true, baseUrl: "" },
+    mirror: { enabled: false, baseUrl: "" },
     blocklist: [...BUILTIN_BLOCKLIST],
     trackingParams: [...BUILTIN_TRACKING_PARAMS],
     keymap: {},
     readerMode: "reader",
+    sites: {},
+    images: "auto",
   };
+}
+
+function normalizeHost(host: string): string {
+  return host.trim().toLowerCase().replace(/\.$/, "");
+}
+
+/** Strict validation for config.json site overrides. */
+export function validateSiteOverrides(raw: unknown): Record<string, SiteOverride> {
+  if (raw === undefined || raw === null) {
+    return {};
+  }
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("Invalid sites: expected an object keyed by hostname");
+  }
+  const out: Record<string, SiteOverride> = {};
+  for (const [host, value] of Object.entries(raw as Record<string, unknown>)) {
+    const key = normalizeHost(host);
+    if (key.length === 0 || !/^[a-z0-9.-]+$/.test(key)) {
+      throw new Error(`Invalid site hostname: ${host}`);
+    }
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+      throw new Error(`Invalid site override for ${host}`);
+    }
+    const record = value as Record<string, unknown>;
+    const override: {
+      headless?: boolean;
+      mirror?: boolean;
+      images?: "auto" | "off";
+      trackerStripping?: boolean;
+    } = {};
+    if (record.headless !== undefined) {
+      if (typeof record.headless !== "boolean") {
+        throw new Error(`Invalid headless override for ${host}`);
+      }
+      override.headless = record.headless;
+    }
+    if (record.mirror !== undefined) {
+      if (typeof record.mirror !== "boolean") {
+        throw new Error(`Invalid mirror override for ${host}`);
+      }
+      override.mirror = record.mirror;
+    }
+    if (record.images !== undefined) {
+      if (record.images !== "auto" && record.images !== "off") {
+        throw new Error(`Invalid images override for ${host}`);
+      }
+      override.images = record.images;
+    }
+    if (record.trackerStripping !== undefined) {
+      if (typeof record.trackerStripping !== "boolean") {
+        throw new Error(`Invalid trackerStripping override for ${host}`);
+      }
+      override.trackerStripping = record.trackerStripping;
+    }
+    out[key] = override;
+  }
+  return out;
+}
+
+/** Lenient site override normalization for persisted settings. */
+export function normalizeSiteOverrides(raw: unknown): Record<string, SiteOverride> {
+  try {
+    return validateSiteOverrides(raw);
+  } catch {
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+      return {};
+    }
+    const out: Record<string, SiteOverride> = {};
+    for (const [host, value] of Object.entries(raw as Record<string, unknown>)) {
+      try {
+        Object.assign(out, validateSiteOverrides({ [host]: value }));
+      } catch {
+        // Drop invalid entries.
+      }
+    }
+    return out;
+  }
+}
+
+export function hostnameForUrl(rawUrl: string): string | null {
+  try {
+    const candidate = /^[a-z][a-z0-9+.-]*:/i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+    return normalizeHost(new URL(candidate).hostname);
+  } catch {
+    return null;
+  }
 }
 
 function formatIssues(error: z.ZodError): string {
@@ -136,12 +252,15 @@ export function parseConfig(raw: unknown): ScrynetConfig {
   }
   const parsed = result.data;
   const keymap = validateKeymap(parsed.keymap);
+  const sites = validateSiteOverrides(parsed.sites);
   return {
     userAgent: parsed.userAgent ?? base.userAgent,
     fetch: {
       timeoutMs: parsed.fetch?.timeoutMs ?? base.fetch.timeoutMs,
       rateLimitPerHostMs: parsed.fetch?.rateLimitPerHostMs ?? base.fetch.rateLimitPerHostMs,
       cacheTtlSeconds: parsed.fetch?.cacheTtlSeconds ?? base.fetch.cacheTtlSeconds,
+      cacheMaxEntries: parsed.fetch?.cacheMaxEntries ?? base.fetch.cacheMaxEntries,
+      cacheMaxBytes: parsed.fetch?.cacheMaxBytes ?? base.fetch.cacheMaxBytes,
     },
     headless: {
       enabled: parsed.headless?.enabled ?? base.headless.enabled,
@@ -155,6 +274,8 @@ export function parseConfig(raw: unknown): ScrynetConfig {
     trackingParams: [...base.trackingParams, ...(parsed.trackingParams ?? [])],
     keymap,
     readerMode: parsed.readerMode ?? base.readerMode,
+    sites,
+    images: base.images,
   };
 }
 

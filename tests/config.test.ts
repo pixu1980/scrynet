@@ -48,10 +48,10 @@ describe("config", () => {
 
   it("exposes the reader mirror config with defaults and overrides", () => {
     const base = defaultConfig();
-    expect(base.mirror).toEqual({ enabled: true, baseUrl: "" });
-    const off = parseConfig({ mirror: { enabled: false } });
-    expect(off.mirror.enabled).toBe(false);
-    expect(off.mirror.baseUrl).toBe("");
+    expect(base.mirror).toEqual({ enabled: false, baseUrl: "" });
+    const on = parseConfig({ mirror: { enabled: true } });
+    expect(on.mirror.enabled).toBe(true);
+    expect(on.mirror.baseUrl).toBe("");
     const custom = parseConfig({ mirror: { baseUrl: "https://read.example/" } });
     expect(custom.mirror.baseUrl).toBe("https://read.example/");
     expect(() => parseConfig({ mirror: { baseUrl: "ftp://nope/" } })).toThrow(/mirror.baseUrl/);

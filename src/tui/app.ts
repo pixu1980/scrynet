@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import type { ScrynetConfig } from "../config/config.js";
+import { type ScrynetConfig, validateSiteOverrides } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { ExportFormat } from "../export/formats.js";
 import type { PageImage, PageLink } from "../extract/readability.js";
@@ -186,6 +186,7 @@ export interface TabView {
   readonly images: readonly PageImage[];
   readonly loading: boolean;
   readonly loadingUrl: string;
+  readonly private: boolean;
 }
 
 interface Position {
@@ -230,6 +231,7 @@ interface TabSnapshot {
   readonly scroll: number;
   readonly source: PageSource | undefined;
   readonly fromCache: boolean;
+  readonly imagesSetting?: "auto" | "off";
 }
 
 interface Tab {
@@ -256,6 +258,8 @@ interface Tab {
   pending: Promise<void>;
   notice: string;
   closed: boolean;
+  private: boolean;
+  imagesSetting: "auto" | "off";
 }
 
 interface PaletteItem {
@@ -379,7 +383,7 @@ function referencedImageUrls(markdown: string): string[] {
   return urls;
 }
 
-function blankTab(): Tab {
+function blankTab(privateMode = false): Tab {
   return {
     url: "",
     title: "",
@@ -404,6 +408,8 @@ function blankTab(): Tab {
     pending: Promise.resolve(),
     notice: "",
     closed: false,
+    private: privateMode,
+    imagesSetting: "auto",
   };
 }
 
@@ -444,6 +450,7 @@ export class App {
   private readLaterEntries: ReadLaterEntry[];
   private readLaterSelected = 0;
   private focusedBlockIndex = -1;
+  private pendingConfirmAction: SettingId | null = null;
   private hoveredLink: number | null = null;
 
   private selection: Selection | null = null;
@@ -513,6 +520,8 @@ export class App {
     this.bookmarks = loadBookmarks(this.env, this.home);
     this.historyEntries = loadHistory(this.env, this.home);
     this.readLaterEntries = loadReadLater(this.env, this.home);
+    this.tabList[0] = blankTab();
+    this.tabList[0].imagesSetting = this.settingsValue.images;
   }
 
   get mode(): AppMode {
@@ -607,7 +616,7 @@ export class App {
     }
     for (const tab of this.tabList) {
       if (tab.markdown.length > 0) {
-        tab.doc = this.buildTabDocument(tab.markdown, tab.images);
+        tab.doc = this.buildTabDocument(tab.markdown, tab.images, tab.imagesSetting);
       }
     }
     this.clampScroll();
@@ -634,14 +643,18 @@ export class App {
     return Math.max(1, this.height - 6);
   }
 
-  private imageRows(): number {
-    return this.protocolValue === "none" || this.settingsValue.images === "off" ? 0 : IMAGE_ROWS;
+  private imageRows(imagesSetting: "auto" | "off" = this.settingsValue.images): number {
+    return this.protocolValue === "none" || imagesSetting === "off" ? 0 : IMAGE_ROWS;
   }
 
-  private buildTabDocument(markdown: string, images: readonly PageImage[]): DocLine[] {
-    const imagesOff = this.settingsValue.images === "off";
+  private buildTabDocument(
+    markdown: string,
+    images: readonly PageImage[],
+    imagesSetting: "auto" | "off" = this.settingsValue.images,
+  ): DocLine[] {
+    const imagesOff = imagesSetting === "off";
     return buildDocument(markdown, this.contentWidth(), imagesOff ? [] : images, {
-      imageRows: this.imageRows(),
+      imageRows: this.imageRows(imagesSetting),
       ...(imagesOff ? { imageBoxes: new Map() } : { imageBoxes: this.imageBoxes }),
     });
   }
@@ -649,7 +662,7 @@ export class App {
   private reflowTabs(): void {
     for (const tab of this.tabList) {
       if (tab.markdown.length > 0) {
-        tab.doc = this.buildTabDocument(tab.markdown, tab.images);
+        tab.doc = this.buildTabDocument(tab.markdown, tab.images, tab.imagesSetting);
       }
     }
     this.clampScroll();
@@ -713,7 +726,12 @@ export class App {
   private persistSession(): void {
     const saved: SessionTab[] = [];
     let active = 0;
+    let hasPrivate = false;
     this.tabList.forEach((tab, index) => {
+      if (tab.private) {
+        hasPrivate = true;
+        return;
+      }
       if (tab.url.length === 0) {
         return;
       }
@@ -728,6 +746,9 @@ export class App {
         scroll: Math.max(0, tab.scroll),
       });
     });
+    if (saved.length === 0 && hasPrivate) {
+      return;
+    }
     saveSession(
       {
         tabs: saved,
@@ -752,6 +773,7 @@ export class App {
       tab.historyIndex = Math.max(0, Math.min(saved.historyIndex, history.length - 1));
       tab.historySnapshots = history.map(() => undefined);
       tab.scroll = Math.max(0, saved.scroll);
+      tab.private = false;
       return tab;
     });
     this.tabList.splice(0, this.tabList.length, ...restored);
@@ -797,7 +819,8 @@ export class App {
     tab.loadingUrl = "";
     tab.spinnerIndex = 0;
     const content = buildStartPage(this.bookmarks, this.historyEntries);
-    const doc = this.buildTabDocument(content.markdown, []);
+    tab.imagesSetting = this.settingsValue.images;
+    const doc = this.buildTabDocument(content.markdown, [], tab.imagesSetting);
     if (this.tab === tab) {
       this.selection = null;
     }
@@ -861,9 +884,10 @@ export class App {
       this.loadStartPage(tab, options);
       return;
     }
+    const preConfig = effectiveConfig(this.baseConfig, this.settingsValue, rawUrl);
     let normalized: string;
     try {
-      normalized = sanitizeUrl(rawUrl, this.config.trackingParams);
+      normalized = sanitizeUrl(rawUrl, preConfig.trackingParams);
     } catch (error) {
       if (tab.closed) {
         return;
@@ -877,12 +901,17 @@ export class App {
     }
     tab.navigationVersion += 1;
     const requestVersion = tab.navigationVersion;
+    const baseRequestConfig = effectiveConfig(this.baseConfig, this.settingsValue, normalized);
+    const requestConfig: ScrynetConfig = tab.private
+      ? { ...baseRequestConfig, privateMode: true }
+      : baseRequestConfig;
+    tab.imagesSetting = requestConfig.images;
     tab.loading = true;
     tab.loadingUrl = normalized;
     tab.spinnerIndex = 0;
     let loaded: LoadedPage;
     try {
-      loaded = await this.loadPageImpl(normalized, this.config);
+      loaded = await this.loadPageImpl(normalized, requestConfig);
     } catch (error) {
       if (tab.closed || tab.navigationVersion !== requestVersion) {
         return;
@@ -900,8 +929,8 @@ export class App {
       return;
     }
     const markdown = articleToMarkdown(loaded.article);
-    if (this.protocolValue !== "none" && this.settingsValue.images !== "off") {
-      await this.prefetchPageImages(tab, requestVersion, markdown);
+    if (this.protocolValue !== "none" && requestConfig.images !== "off") {
+      await this.prefetchPageImages(tab, requestVersion, markdown, requestConfig);
       if (tab.closed || tab.navigationVersion !== requestVersion) {
         return;
       }
@@ -909,7 +938,7 @@ export class App {
     tab.loading = false;
     tab.loadingUrl = "";
     tab.spinnerIndex = 0;
-    const doc = this.buildTabDocument(markdown, loaded.article.images);
+    const doc = this.buildTabDocument(markdown, loaded.article.images, tab.imagesSetting);
     if (options.push && tab.historyIndex >= 0) {
       const previous = tab.historySnapshots[tab.historyIndex];
       if (previous !== undefined) {
@@ -943,6 +972,7 @@ export class App {
       scroll: 0,
       source: tab.source,
       fromCache: tab.fromCache,
+      imagesSetting: tab.imagesSetting,
     };
     if (options.historyIndex !== undefined) {
       tab.historyIndex = options.historyIndex;
@@ -973,12 +1003,14 @@ export class App {
     if (this.tab === tab) {
       this.message = notice;
     }
-    this.historyEntries = appendHistory(this.historyEntries, {
-      url: loaded.url,
-      title: tab.title,
-      visitedAt: this.now(),
-    });
-    saveHistory(this.historyEntries, this.env, this.home);
+    if (!tab.private) {
+      this.historyEntries = appendHistory(this.historyEntries, {
+        url: loaded.url,
+        title: tab.title,
+        visitedAt: this.now(),
+      });
+      saveHistory(this.historyEntries, this.env, this.home);
+    }
     this.persistSession();
   }
 
@@ -1002,7 +1034,8 @@ export class App {
     tab.images = [...snapshot.images];
     tab.source = snapshot.source;
     tab.fromCache = snapshot.fromCache;
-    tab.doc = this.buildTabDocument(snapshot.markdown, snapshot.images);
+    tab.imagesSetting = snapshot.imagesSetting ?? this.settingsValue.images;
+    tab.doc = this.buildTabDocument(snapshot.markdown, snapshot.images, tab.imagesSetting);
     tab.search = "";
     tab.matches = [];
     tab.matchIndex = 0;
@@ -1117,11 +1150,13 @@ export class App {
     this.message = had ? `Bookmark removed: ${tab.url}` : `Bookmarked: ${tab.url}`;
   }
 
-  private newTab(): void {
+  private newTab(privateMode = false): void {
     this.selection = null;
     this.hoveredControl = null;
     this.tabBar.reset();
-    this.tabList.push(blankTab());
+    const created = blankTab(privateMode);
+    created.imagesSetting = this.settingsValue.images;
+    this.tabList.push(created);
     this.activeTabIndex = this.tabList.length - 1;
     this.inputValue = "";
     this.message = "";
@@ -1164,6 +1199,7 @@ export class App {
     }
     if (this.tabList.length === 1) {
       this.tabList[0] = blankTab();
+      this.tabList[0].imagesSetting = this.settingsValue.images;
       this.activeTabIndex = 0;
     } else {
       this.tabList.splice(index, 1);
@@ -1822,8 +1858,8 @@ export class App {
   }
 
   private newPrivateTab(): void {
-    this.newTab();
-    this.message = "Private tab";
+    this.newTab(true);
+    this.message = "Private tab — history, cache and session are not saved";
   }
 
   private toggleReadLater(): void {
@@ -1880,7 +1916,8 @@ export class App {
     tab.url = entry.url;
     tab.title = entry.title;
     tab.markdown = entry.markdown;
-    tab.doc = this.buildTabDocument(entry.markdown, entry.images);
+    tab.imagesSetting = this.settingsValue.images;
+    tab.doc = this.buildTabDocument(entry.markdown, entry.images, tab.imagesSetting);
     tab.scroll = 0;
     tab.search = "";
     tab.matches = [];
@@ -2976,9 +3013,9 @@ export class App {
   }
 
   /** Download and encode visible images when the terminal supports a protocol. */
-  private async fetchImageAsset(url: string): Promise<void> {
+  private async fetchImageAsset(url: string, config: ScrynetConfig = this.config): Promise<void> {
     try {
-      const bytes = await this.fetchImageImpl(url, this.config);
+      const bytes = await this.fetchImageImpl(url, config);
       this.imageBytes.set(url, bytes);
       let size: { width: number; height: number } | null = null;
       try {
@@ -3020,7 +3057,7 @@ export class App {
     }
   }
 
-  private loadImageAsset(url: string): Promise<void> {
+  private loadImageAsset(url: string, config: ScrynetConfig = this.config): Promise<void> {
     if (this.imageTried.has(url)) {
       return Promise.resolve();
     }
@@ -3028,7 +3065,7 @@ export class App {
     if (existing !== undefined) {
       return existing;
     }
-    const task = this.fetchImageAsset(url);
+    const task = this.fetchImageAsset(url, config);
     this.imageFetches.set(url, task);
     void task.finally(() => {
       if (this.imageFetches.get(url) === task) {
@@ -3066,6 +3103,7 @@ export class App {
     tab: Tab,
     requestVersion: number,
     markdown: string,
+    requestConfig: ScrynetConfig = this.config,
   ): Promise<void> {
     const urls = referencedImageUrls(markdown).filter((url) => {
       if (!this.imageTried.has(url)) {
@@ -3092,7 +3130,7 @@ export class App {
         if (url === undefined) {
           return;
         }
-        await this.loadImageAsset(url);
+        await this.loadImageAsset(url, requestConfig);
         if (tab.closed || tab.navigationVersion !== requestVersion) {
           return;
         }
@@ -3182,6 +3220,9 @@ export class App {
       parts.push("mirror");
     } else if (tab.source === "headless") {
       parts.push("headless");
+    }
+    if (tab.private) {
+      parts.push("private");
     }
     if (tab.fromCache) {
       parts.push("cache");
@@ -3403,6 +3444,7 @@ export class App {
   private openSettings(): void {
     this.selection = null;
     this.message = "";
+    this.pendingConfirmAction = null;
     this.modeValue = "settings";
     this.settingsEditing = false;
     this.settingsEditValue = "";
@@ -3413,6 +3455,7 @@ export class App {
 
   private closeSettings(): void {
     this.settingsEditing = false;
+    this.pendingConfirmAction = null;
     if (this.modeValue === "settings") {
       this.modeValue = "normal";
     }
@@ -3426,6 +3469,11 @@ export class App {
     this.config = effectiveConfig(this.baseConfig, normalized);
     if (persist) {
       saveSettings(normalized, this.env, this.home);
+    }
+    if (previous.images !== normalized.images) {
+      for (const tab of this.tabList) {
+        tab.imagesSetting = effectiveConfig(this.baseConfig, normalized, tab.url).images;
+      }
     }
     if (previous.lineWidth !== normalized.lineWidth || previous.images !== normalized.images) {
       this.reflowTabs();
@@ -3539,6 +3587,25 @@ export class App {
       }
       return;
     }
+    if (id === "siteOverrides") {
+      if (direction === 0) {
+        this.settingsEditing = true;
+        this.settingsEditValue = JSON.stringify(this.settingsValue.siteOverrides);
+      }
+      return;
+    }
+    if (id === "clearCacheOnExit") {
+      this.updateSettings({ clearCacheOnExit: !this.settingsValue.clearCacheOnExit });
+      return;
+    }
+    if (id === "clearHistoryOnExit") {
+      this.updateSettings({ clearHistoryOnExit: !this.settingsValue.clearHistoryOnExit });
+      return;
+    }
+    if (id === "clearSessionOnExit") {
+      this.updateSettings({ clearSessionOnExit: !this.settingsValue.clearSessionOnExit });
+      return;
+    }
     if (id === "headless") {
       this.updateSettings({ headless: !this.settingsValue.headless });
       return;
@@ -3562,6 +3629,21 @@ export class App {
       this.updateSettings({ cacheTtlPreset: next });
       return;
     }
+    const destructive = new Set<SettingId>([
+      "clearCache",
+      "clearHistory",
+      "clearBookmarks",
+      "clearSession",
+      "resetSettings",
+    ]);
+    if (direction === 0 && destructive.has(id)) {
+      if (this.pendingConfirmAction !== id) {
+        this.pendingConfirmAction = id;
+        this.message = `Press Enter/Space again to confirm ${id.replace(/^clear/, "clear ")}`;
+        return;
+      }
+      this.pendingConfirmAction = null;
+    }
     if (direction === 0) {
       this.runSettingAction(id);
     }
@@ -3583,6 +3665,17 @@ export class App {
           this.message = "Keymap updated";
         } catch (error) {
           this.message = `Invalid keymap: ${error instanceof Error ? error.message : String(error)}`;
+        }
+        return;
+      }
+      if (row?.id === "siteOverrides") {
+        try {
+          const parsed: unknown = JSON.parse(this.settingsEditValue.trim() || "{}");
+          const siteOverrides = validateSiteOverrides(parsed);
+          this.updateSettings({ siteOverrides });
+          this.message = "Site overrides updated";
+        } catch (error) {
+          this.message = `Invalid site overrides: ${error instanceof Error ? error.message : String(error)}`;
         }
         return;
       }
@@ -3615,10 +3708,12 @@ export class App {
     }
     const page = Math.max(1, this.viewportRows() - 2);
     if (key.name === "up" || (key.name === "char" && key.char === "k")) {
+      this.pendingConfirmAction = null;
       this.settingsSelected = Math.max(0, this.settingsSelected - 1);
       return;
     }
     if (key.name === "down" || (key.name === "char" && key.char === "j")) {
+      this.pendingConfirmAction = null;
       this.settingsSelected = Math.min(count - 1, this.settingsSelected + 1);
       return;
     }
@@ -4107,7 +4202,7 @@ export class App {
           colStart: 0,
           colEnd: this.width,
         });
-        if (!focusedImage && this.settingsValue.images !== "off") {
+        if (!focusedImage && tab.imagesSetting !== "off") {
           rowImage = this.imageEscapes.get(line.image.url) ?? null;
         }
       }

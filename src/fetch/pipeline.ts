@@ -6,6 +6,7 @@ import { writeCache } from "./cache.js";
 import { fetchWithHeadless } from "./headless.js";
 import { type FetchDeps, fetchPage, HttpStatusError } from "./http.js";
 import { fetchWithMirror } from "./mirror.js";
+import { resolveHostDns } from "./ssrf.js";
 import { sanitizeUrl } from "./url.js";
 
 export type PageSource = "http" | "headless" | "mirror";
@@ -57,7 +58,11 @@ function cacheMirroredPage(
   url: string,
   html: string,
   ttlSeconds: number,
+  config: ScrynetConfig,
 ): void {
+  if (config.privateMode === true) {
+    return;
+  }
   try {
     const env = deps.env ?? process.env;
     const home = deps.home ?? homedir();
@@ -72,6 +77,10 @@ function cacheMirroredPage(
         fetchedAt: now(),
       },
       ttlSeconds,
+      {
+        maxEntries: config.fetch.cacheMaxEntries,
+        maxBytes: config.fetch.cacheMaxBytes,
+      },
     );
   } catch {
     // Caching is best effort.
@@ -89,10 +98,22 @@ export async function loadPage(
   deps: PipelineDeps = {},
 ): Promise<LoadedPage> {
   const extractImpl = deps.extract ?? extractPage;
-  const headlessImpl = deps.fetchHeadless ?? fetchWithHeadless;
+  const resolveHost =
+    deps.resolveHost ?? (deps.fetchImpl === undefined ? resolveHostDns : undefined);
+  const headlessImpl =
+    deps.fetchHeadless ??
+    ((url: string, config: ScrynetConfig) =>
+      fetchWithHeadless(url, config, {
+        ...(resolveHost === undefined ? {} : { resolveHost }),
+      }));
   const mirrorImpl =
     deps.fetchMirror ??
-    (async (url: string, config: ScrynetConfig) => (await fetchWithMirror(url, config)).html);
+    (async (url: string, config: ScrynetConfig) =>
+      (
+        await fetchWithMirror(url, config, {
+          ...(resolveHost === undefined ? {} : { resolveHost }),
+        })
+      ).html);
 
   let pageUrl = rawUrl;
   let blockedReason = "";
@@ -201,7 +222,7 @@ export async function loadPage(
       const mirroredHtml = await mirrorImpl(target, config);
       const article = extractImpl(mirroredHtml, target, config.blocklist, config.readerMode);
       if (!isBlockedPage(mirroredHtml) && textLength(article) > 0) {
-        cacheMirroredPage(deps, target, mirroredHtml, config.fetch.cacheTtlSeconds);
+        cacheMirroredPage(deps, target, mirroredHtml, config.fetch.cacheTtlSeconds, config);
         return {
           url: target,
           article,

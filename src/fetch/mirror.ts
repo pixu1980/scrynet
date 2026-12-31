@@ -1,9 +1,11 @@
 import type { ScrynetConfig } from "../config/config.js";
 import { MAX_BODY_BYTES } from "./http.js";
+import { assertPublicUrl, resolveHostDns } from "./ssrf.js";
 import { sanitizeUrl } from "./url.js";
 
 export interface MirrorDeps {
   readonly fetchImpl?: typeof fetch;
+  readonly resolveHost?: (hostname: string) => Promise<string[]>;
 }
 
 /** Rewrite a URL through the Google Translate web proxy (bypasses IP blocks). */
@@ -44,6 +46,16 @@ export async function fetchWithMirror(
     throw new Error(`Reader mirror needs an http(s) URL, got ${rawUrl}`);
   }
   const mirrorUrl = mirrorRequestUrl(target, config);
+  const resolveHost =
+    deps.resolveHost ?? (deps.fetchImpl === undefined ? resolveHostDns : undefined);
+  await assertPublicUrl(target, {
+    label: "reader mirror",
+    ...(resolveHost === undefined ? {} : { resolveHost }),
+  });
+  await assertPublicUrl(mirrorUrl, {
+    label: "reader mirror",
+    ...(resolveHost === undefined ? {} : { resolveHost }),
+  });
   const fetchImpl = deps.fetchImpl ?? fetch;
   let response: Response;
   try {

@@ -2497,8 +2497,8 @@ describe("Expanded settings overlay and live effects", () => {
         .map((row) => row.text)
         .join("\n"),
     );
-    expect(endView).toContain("Reset settings");
-    expect(endView).toContain("remove settings file and restore defaults");
+    expect(endView).toContain("Privacy");
+    expect(endView).toContain("Clear session on exit");
     app.handleKeys("\x1b[H"); // Home
     expect(
       strip(
@@ -2508,6 +2508,16 @@ describe("Expanded settings overlay and live effects", () => {
           .join("\n"),
       ),
     ).toContain("Theme: mono");
+    moveDown(app, 16); // Reset settings row
+    expect(
+      strip(
+        app
+          .render()
+          .map((row) => row.text)
+          .join("\n"),
+      ),
+    ).toContain("Reset settings");
+    app.handleKeys("\x1b[H");
     // mouse select Images row (cycle auto -> off)
     moveDown(app, 3);
     const rows = app.render();
@@ -2674,7 +2684,8 @@ describe("Expanded settings overlay and live effects", () => {
     openSettings(app);
     moveDown(app, 7); // Headless
     app.handleKeys(" "); // off
-    moveDown(app, 1); // Reader mirror
+    moveDown(app, 1); // Reader mirror (default off) -> on then off
+    app.handleKeys(" ");
     app.handleKeys(" ");
     moveDown(app, 1); // Timeout 15s -> 30s
     app.handleKeys("\x1b[C");
@@ -2755,24 +2766,30 @@ describe("Expanded settings overlay and live effects", () => {
     writeFileSync(join(cacheDir, "cached.json"), "{}");
     app.handleKeys("s");
     moveDown(app, 12); // Clear cache
-    app.handleKeys(" "); // activate
+    app.handleKeys(" "); // first press asks for confirmation
+    expect(app.status).toContain("confirm");
+    app.handleKeys(" "); // confirm
     expect(existsSync(cacheDir)).toBe(false);
     expect(app.status).toContain("Cache cleared");
     moveDown(app, 1); // Clear history
+    app.handleKeys(" ");
     app.handleKeys(" ");
     expect(loadHistory(env, "/home/u")).toEqual([]);
     expect(app.status).toContain("History cleared");
     moveDown(app, 1); // Clear bookmarks
     app.handleKeys(" ");
+    app.handleKeys(" ");
     expect(loadBookmarks(env, "/home/u")).toEqual([]);
     expect(app.status).toContain("Bookmarks cleared");
     moveDown(app, 1); // Clear session
+    app.handleKeys(" ");
     app.handleKeys(" ");
     expect(loadSession(env, "/home/u")).toEqual({ tabs: [], active: 0 });
     expect(app.tabs).toHaveLength(1);
     expect(app.activeTab.url).toBe("");
     expect(app.status).toContain("Session cleared");
     moveDown(app, 1); // Reset settings
+    app.handleKeys(" ");
     app.handleKeys(" ");
     expect(existsSync(join(env.XDG_STATE_HOME, "scrynet", "settings.json"))).toBe(false);
     expect(app.settings.theme).toBe("mono");

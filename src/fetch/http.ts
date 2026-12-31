@@ -3,6 +3,7 @@ import type { ScrynetConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { CachedPage } from "./cache.js";
 import { readCache, writeCache } from "./cache.js";
+import { assertPublicUrl, resolveHostDns } from "./ssrf.js";
 import { sanitizeUrl } from "./url.js";
 
 export const MAX_BODY_BYTES = 10 * 1024 * 1024;
@@ -50,6 +51,7 @@ export interface FetchDeps {
   readonly home?: string;
   readonly now?: () => number;
   readonly sleep?: (ms: number) => Promise<void>;
+  readonly resolveHost?: (hostname: string) => Promise<string[]>;
 }
 
 const lastHitByHost = new Map<string, number>();
@@ -102,9 +104,18 @@ export async function fetchPage(
   const sleep = deps.sleep ?? defaultSleep;
 
   const url = sanitizeUrl(rawUrl, config.trackingParams);
+  const resolveHost =
+    deps.resolveHost ?? (deps.fetchImpl === undefined ? resolveHostDns : undefined);
+  await assertPublicUrl(url, {
+    label: "page",
+    ...(resolveHost === undefined ? {} : { resolveHost }),
+  });
   const stateDir = resolveStateDir(env, home);
 
-  const cached = readCache(stateDir, url, config.fetch.cacheTtlSeconds, now);
+  const cached =
+    config.privateMode === true
+      ? null
+      : readCache(stateDir, url, config.fetch.cacheTtlSeconds, now);
   if (cached) {
     return {
       url: cached.url,
@@ -158,7 +169,12 @@ export async function fetchPage(
     body,
     fetchedAt: now(),
   };
-  writeCache(stateDir, entry, config.fetch.cacheTtlSeconds);
+  if (config.privateMode !== true) {
+    writeCache(stateDir, entry, config.fetch.cacheTtlSeconds, {
+      maxEntries: config.fetch.cacheMaxEntries,
+      maxBytes: config.fetch.cacheMaxBytes,
+    });
+  }
 
   return {
     url: entry.url,

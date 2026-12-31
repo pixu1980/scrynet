@@ -6,7 +6,13 @@ import { loadConfig, type ScrynetConfig } from "./config/config.js";
 import { type LoadedPage, loadPage } from "./fetch/pipeline.js";
 import { detectImageProtocol, wrapTmuxPassthrough } from "./render/images.js";
 import { articleToMarkdown } from "./render/markdown.js";
-import { effectiveConfig, loadSession, loadSettings, type SessionState } from "./state/state.js";
+import {
+  applyClearOnExit,
+  effectiveConfig,
+  loadSession,
+  loadSettings,
+  type SessionState,
+} from "./state/state.js";
 import { App } from "./tui/app.js";
 import { runStartupSplash, type StartupOutput } from "./tui/startup.js";
 import { runTerminal, terminalSize } from "./tui/terminal.js";
@@ -228,7 +234,16 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
     writeError("scrynet: failed to initialize\n");
     return 1;
   }
-  await (deps.runTerminalImpl ?? runTerminal)(app);
+  const initializedApp: App = app;
+  try {
+    await (deps.runTerminalImpl ?? runTerminal)(initializedApp);
+  } finally {
+    try {
+      applyClearOnExit(initializedApp.settings, env, home);
+    } catch {
+      // Best effort privacy cleanup on exit.
+    }
+  }
   return 0;
 }
 

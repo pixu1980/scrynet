@@ -6,10 +6,16 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+
+export interface CacheLimits {
+  readonly maxEntries?: number;
+  readonly maxBytes?: number;
+}
 
 export interface CachedPage {
   readonly url: string;
@@ -67,8 +73,88 @@ export function readCache(
   }
 }
 
-/** Persist a fetched page to the cache directory and prune expired entries. */
-export function writeCache(baseDir: string, entry: CachedPage, ttlSeconds = 0): void {
+interface CacheFileInfo {
+  readonly file: string;
+  readonly size: number;
+  readonly fetchedAt: number;
+}
+
+function pruneCacheFiles(
+  dir: string,
+  target: string,
+  limits: CacheLimits,
+  cutoff: number | null,
+): void {
+  const maxEntries = limits.maxEntries ?? 200;
+  const maxBytes = limits.maxBytes ?? 25 * 1024 * 1024;
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return;
+  }
+  const entries: CacheFileInfo[] = [];
+  for (const name of names) {
+    if (!name.endsWith(".json")) {
+      continue;
+    }
+    const file = join(dir, name);
+    try {
+      const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<CachedPage>;
+      const fetchedAt = typeof parsed.fetchedAt === "number" ? parsed.fetchedAt : 0;
+      if (file !== target && cutoff !== null && fetchedAt < cutoff) {
+        unlinkSync(file);
+        continue;
+      }
+      entries.push({ file, size: statSync(file).size, fetchedAt });
+    } catch {
+      // Ignore corrupt cache files during pruning.
+      if (file !== target) {
+        try {
+          unlinkSync(file);
+        } catch {
+          // Best effort.
+        }
+      }
+    }
+  }
+  let totalBytes = entries.reduce((sum, item) => sum + item.size, 0);
+  entries.sort((a, b) => a.fetchedAt - b.fetchedAt);
+  while (entries.length > 0 && (entries.length > maxEntries || totalBytes > maxBytes)) {
+    const victim = entries.shift();
+    if (victim === undefined) {
+      break;
+    }
+    if (victim.file === target && entries.length > 0) {
+      entries.push(victim);
+      entries.sort((a, b) => a.fetchedAt - b.fetchedAt);
+      const next = entries.shift();
+      if (next !== undefined) {
+        try {
+          unlinkSync(next.file);
+          totalBytes -= next.size;
+        } catch {
+          // Best effort.
+        }
+      }
+      continue;
+    }
+    try {
+      unlinkSync(victim.file);
+      totalBytes -= victim.size;
+    } catch {
+      // Best effort.
+    }
+  }
+}
+
+/** Persist a fetched page to the cache directory and prune expired/LRU entries. */
+export function writeCache(
+  baseDir: string,
+  entry: CachedPage,
+  ttlSeconds = 0,
+  limits: CacheLimits = {},
+): void {
   const dir = join(baseDir, "cache");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   try {
@@ -83,27 +169,19 @@ export function writeCache(baseDir: string, entry: CachedPage, ttlSeconds = 0): 
   } catch {
     // Best effort.
   }
-  if (ttlSeconds <= 0) {
-    return;
-  }
-  const cutoff = entry.fetchedAt - ttlSeconds * 1000;
-  for (const name of readdirSync(dir)) {
-    if (!name.endsWith(".json")) {
-      continue;
-    }
-    const file = join(dir, name);
-    if (file === target) {
-      continue;
-    }
-    try {
-      const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<CachedPage>;
-      if (typeof parsed.fetchedAt === "number" && parsed.fetchedAt < cutoff) {
-        unlinkSync(file);
-      }
-    } catch {
-      // Ignore corrupt cache files during pruning.
-    }
-  }
+  const cutoff = ttlSeconds > 0 ? entry.fetchedAt - ttlSeconds * 1000 : null;
+  pruneCacheFiles(dir, target, limits, cutoff);
+}
+
+/** Prune cached pages by TTL/size limits (LRU oldest fetchedAt first). */
+export function pruneCache(
+  baseDir: string,
+  limits: CacheLimits = {},
+  ttlSeconds = 0,
+  now: () => number = Date.now,
+): void {
+  const dir = join(baseDir, "cache");
+  pruneCacheFiles(dir, "", limits, ttlSeconds > 0 ? now() - ttlSeconds * 1000 : null);
 }
 
 /** Remove all cached pages from the XDG state cache directory. */
