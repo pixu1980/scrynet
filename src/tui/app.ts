@@ -324,6 +324,7 @@ const HELP_LINES = [
   "s            settings: appearance, content, reading, network, data, privacy (top-right ⚙)",
   "↑↓ PgUp/PgDn  settings rows · ←→ change · Enter/Space activate · Esc close",
   "⌂            site root (click home icon or site name)",
+  "⌂            site root (click home icon or site name)",
   "E            export markdown (palette: export Markdown / HTML / EPUB)",
   "L / l        save or remove read later / open read later offline list",
   "y / O        copy focused link URL / open focused link in system browser",
