@@ -2,6 +2,7 @@ import { Readability } from "@mozilla/readability";
 import { parseHTML } from "linkedom";
 import { resolveLink } from "../fetch/url.js";
 import { stripControlChars, stripControlCharsPreserveLayout } from "../sanitize.js";
+import { isDecorativeImage, isHiddenElement, visibleTextContent } from "./dom.js";
 import { pruneBoilerplate, stripElements } from "./strip.js";
 
 export interface PageLink {
@@ -57,8 +58,14 @@ function collectLinks(document: Document, pageUrl: string): PageLink[] {
       continue;
     }
     const index = links.length + 1;
-    seen.set(url, index);
     const text = stripControlChars((anchor.textContent ?? "").replace(/\s+/g, " ").trim());
+    if (text.length === 0) {
+      const images = Array.from(anchor.querySelectorAll("img"));
+      if (images.length > 0 && images.every((image) => isDecorativeImage(image))) {
+        continue;
+      }
+    }
+    seen.set(url, index);
     links.push({
       index,
       text: text.length > 0 ? text : stripControlChars(url),
@@ -72,6 +79,9 @@ function collectImages(document: Document, pageUrl: string): PageImage[] {
   const images: PageImage[] = [];
   const seen = new Set<string>();
   for (const image of Array.from(document.querySelectorAll("img"))) {
+    if (isDecorativeImage(image)) {
+      continue;
+    }
     const src = image.getAttribute("src") ?? image.getAttribute("data-src");
     if (src === null) {
       continue;
@@ -92,15 +102,32 @@ function normalizedText(value: string | null | undefined): string {
 }
 
 function textLength(element: Element | null): number {
-  return normalizedText(element?.textContent).length;
+  return element === null ? 0 : normalizedText(visibleTextContent(element)).length;
 }
 
 function findMainContainer(document: Document): Element | null {
   for (const selector of ["main", "[role='main']", "#main", "#content", "#maincontent"]) {
     const candidate = document.querySelector(selector);
-    if (candidate !== null) {
-      return candidate;
+    if (candidate === null) {
+      continue;
     }
+    const candidateLength = textLength(candidate);
+    if (candidate.tagName.toUpperCase() === "MAIN" && candidateLength > 0) {
+      for (const innerSelector of [
+        "turbo-frame#repo-content-turbo-frame",
+        "turbo-frame",
+        "react-app",
+        "[role='main']",
+      ]) {
+        for (const inner of Array.from(candidate.querySelectorAll(innerSelector))) {
+          const innerLength = textLength(inner);
+          if (innerLength >= 80 && innerLength >= candidateLength * 0.6) {
+            return inner;
+          }
+        }
+      }
+    }
+    return candidate;
   }
   return null;
 }
@@ -168,7 +195,7 @@ function snapshotRoot(element: Element | null): RootSnapshot | null {
     textLength: textLength(element),
     cardCount: countCardItems(element),
     html: element.innerHTML,
-    text: stripControlCharsPreserveLayout((element.textContent ?? "").trim()),
+    text: stripControlCharsPreserveLayout(visibleTextContent(element, true).trim()),
   };
 }
 
@@ -218,11 +245,14 @@ export function extractPage(
   pruneBoilerplate(document);
   stripElements(document, selectors);
 
-  const prunedRootText = normalizedText(document.documentElement?.textContent);
+  const prunedRootText = normalizedText(
+    visibleTextContent(document.body ?? document.documentElement),
+  );
   const prunedLength = prunedRootText.length;
   const prunedLinks = document.querySelectorAll("a[href]").length;
   const paragraphLength = Array.from(document.querySelectorAll("p")).reduce(
-    (total, paragraph) => total + (paragraph.textContent ?? "").trim().length,
+    (total, paragraph) =>
+      total + (isHiddenElement(paragraph) ? 0 : visibleTextContent(paragraph).trim().length),
     0,
   );
   const bodySnapshot = snapshotRoot(document.body);
@@ -244,11 +274,30 @@ export function extractPage(
     contentHtml = "";
   }
 
+  if (contentHtml.trim().length > 0) {
+    const contentDoc = parseDocument(`<html><body>${contentHtml}</body></html>`);
+    const visible = stripControlCharsPreserveLayout(
+      visibleTextContent(contentDoc.body ?? contentDoc.documentElement, true).trim(),
+    );
+    if (visible.length > 0) {
+      text = visible;
+    }
+  }
+
   // Listing/feed pages (div-soup feeds, many cards) make Readability keep only
   // a featured block. Detect the low link/text coverage and fall back to the
   // pruned main container so every feed/tag link survives.
   const articleLength = normalizedText(text).length;
   const extractedLinkCount = countHtmlLinks(contentHtml);
+  const mainReal =
+    mainSnapshot !== null &&
+    (mainSnapshot.textLength >= 80 || mainSnapshot.linkCount >= 3 || mainSnapshot.cardCount >= 5);
+  const extractedHasPayload =
+    /<(?:script|template|style)\b/i.test(contentHtml) || /application\/json/i.test(contentHtml);
+  const extractedHasCustomShell =
+    /<(?:turbo-frame|rails-partial|react-partial|react-app|include-fragment|task-lists)\b/i.test(
+      contentHtml,
+    );
   const mainListing =
     mainSnapshot !== null &&
     mainSnapshot.cardCount >= 5 &&
@@ -261,15 +310,31 @@ export function extractPage(
     paragraphLength < prunedLength * 0.25 &&
     articleLength < prunedLength * 0.5;
   const listingLike = legacyListing || mainListing;
+  const mainPreferred =
+    mainSnapshot !== null &&
+    mainReal &&
+    (extractedHasPayload ||
+      extractedHasCustomShell ||
+      listingLike ||
+      articleLength < mainSnapshot.textLength * 0.5 ||
+      extractedLinkCount < mainSnapshot.linkCount * 0.7);
 
-  if (contentHtml.length === 0 || text.length === 0 || listingLike) {
+  if (contentHtml.length === 0 || text.length === 0 || listingLike || mainPreferred) {
     let root = bodySnapshot;
     const mainCoversPage =
       mainSnapshot !== null &&
       (mainListing ||
         (mainSnapshot.linkCount >= prunedLinks * 0.7 &&
           (bodySnapshot === null || mainSnapshot.textLength >= bodySnapshot.textLength * 0.7)));
-    if (mainCoversPage && mainSnapshot !== null) {
+    const preferMainOverBody =
+      mainSnapshot !== null &&
+      mainReal &&
+      (mainPreferred ||
+        mainListing ||
+        mainCoversPage ||
+        bodySnapshot === null ||
+        mainSnapshot.textLength >= bodySnapshot.textLength * 0.5);
+    if (preferMainOverBody && mainSnapshot !== null) {
       root = mainSnapshot;
     }
     contentHtml = root?.html ?? "";

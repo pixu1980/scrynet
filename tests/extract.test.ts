@@ -400,3 +400,138 @@ describe("reusable content normalization", () => {
     }
   });
 });
+
+describe("GitHub pull request custom elements and avatars", () => {
+  const prFixture = `<!doctype html>
+<html><head>
+  <title>Add zh-CN translation for HTMLVideoElement.height by Cnkrru · Pull Request #41545 · mdn/translated-content · GitHub</title>
+</head><body>
+  <main id="js-repo-pjax-container">
+    <react-partial>
+      <script type="application/json">{"props":{"contextRegion":{"crumbs":[{"crumb_type":"organization","label":"mdn"}]}}}</script>
+      <div>
+        <header class="GlobalNav appHeader__6OmbvL" aria-label="Global navigation menu">
+          <nav aria-label="Breadcrumbs"><a href="/mdn">mdn</a><a href="/mdn/translated-content">translated-content</a></nav>
+          <h2 class="prc-src-InternalVisuallyHidden-2YaI6">Repository navigation</h2>
+          <nav aria-label="Repository"><a href="/mdn/translated-content">Code</a></nav>
+        </header>
+      </div>
+    </react-partial>
+    <turbo-frame id="repo-content-turbo-frame">
+      <div id="repo-content-pjax-container" class="repository-content">
+        <react-app>
+          <script type="application/json">{"payload":{"pullRequestsConversationsRoute":{"aliveChannel":"secret","id":"PR_kwDOEw7g688AAAABZtsKLQ"}}}</script>
+          <div>
+            <div class="prc-PageLayout-Content-xWL-A">
+              <h2 class="sr-only">Conversation</h2>
+              <nav class="TabNav" aria-label="Pull request navigation">
+                <a class="TabNavLink" href="https://github.com/mdn/translated-content/pull/41545">Conversation</a>
+                <a class="TabNavLink" href="https://github.com/mdn/translated-content/pull/41545/files">Files changed</a>
+              </nav>
+              <rails-partial class="d-contents__KzrRnz">
+                <div class="js-discussion">
+                  <div class="TimelineItem TimelineItem--condensed">
+                    <a class="TimelineItem-avatar" href="https://github.com/Cnkrru">
+                      <img class="avatar avatar-user" alt="@Cnkrru" width="40" height="40" src="https://avatars.githubusercontent.com/u/233513911?s=80&v=4">
+                    </a>
+                    <div class="timeline-comment-group">
+                      <div class="comment-body markdown-body">
+                        <task-lists>
+                          <h3>Description</h3>
+                          <p>Add a Simplified Chinese translation for the <code>HTMLVideoElement.height</code> property, synced with the current English page.</p>
+                          <h3>Motivation</h3>
+                          <p>The zh-CN page for this property did not exist yet. This starts the sequential pass over the <code>HTMLVideoElement</code> interface properties.</p>
+                          <h3>Additional details</h3>
+                          <ul>
+                            <li>English source commit: <code>d8a52569d8d465eb626af3d33600c8c638a7a322</code></li>
+                            <li>New page: <code>files/zh-cn/web/api/htmlvideoelement/height/index.md</code></li>
+                          </ul>
+                          <h3>Related issues and pull requests</h3>
+                          <p>None.</p>
+                        </task-lists>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="js-timeline-item">
+                    <div class="TimelineItem">
+                      <div class="TimelineItem-body">
+                        <div class="d-flex">
+                          <div class="flex-shrink-0">
+                            <a class="d-inline-block" href="https://github.com/Cnkrru">
+                              <img class="avatar avatar-user" alt="@Cnkrru" width="20" height="20" src="https://avatars.githubusercontent.com/u/233513911?s=40&v=4">
+                            </a>
+                          </div>
+                          <div class="flex-auto">
+                            <a href="https://github.com/Cnkrru">Cnkrru</a> requested a review from a team as a
+                            <a href="https://github.com/mdn/translated-content/blob/main/.github/CODEOWNERS">code owner</a>
+                            <a href="#event-40535226719"><relative-time>December 24, 2026 05:49</relative-time></a>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="js-timeline-item">
+                    <div class="TimelineItem">
+                      <div class="TimelineItem-body">
+                        <a href="https://github.com/apps/github-actions">github-actions</a> Bot added the
+                        <a href="https://github.com/mdn/translated-content/issues?q=label%3Al10n-zh">l10n-zh</a> label
+                        <a href="#event-1"><relative-time>Dec 24, 2026</relative-time></a>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </rails-partial>
+            </div>
+          </div>
+        </react-app>
+      </div>
+    </turbo-frame>
+  </main>
+</body></html>`;
+
+  it("keeps structured PR description and timeline without JSON, chrome or avatar noise", () => {
+    const page = extractPage(
+      prFixture,
+      "https://github.com/mdn/translated-content/pull/41545",
+      BUILTIN_BLOCKLIST,
+    );
+    expect(page.title).toContain("Pull Request #41545");
+    expect(page.images).toEqual([]);
+    expect(page.html).not.toContain("<script");
+    expect(page.html).not.toContain("pullRequestsConversationsRoute");
+    expect(page.html).not.toContain("Repository navigation");
+    expect(page.html).not.toContain("Conversation");
+    expect(page.html).not.toContain("avatars.githubusercontent.com");
+    expect(page.links.some((link) => link.url === "https://github.com/Cnkrru")).toBe(true);
+    expect(page.links.some((link) => link.url.endsWith("/.github/CODEOWNERS"))).toBe(true);
+    expect(page.links.some((link) => link.url.includes("issues?q=label%3Al10n-zh"))).toBe(true);
+
+    const markdown = articleToMarkdown(page);
+    expect(markdown).toContain("### Description");
+    expect(markdown).toContain("### Motivation");
+    expect(markdown).toContain("### Additional details");
+    expect(markdown).toContain("### Related issues and pull requests");
+    expect(markdown).toContain(
+      "Add a Simplified Chinese translation for the `HTMLVideoElement.height` property",
+    );
+    expect(markdown).toContain(
+      "- English source commit: `d8a52569d8d465eb626af3d33600c8c638a7a322`",
+    );
+    expect(markdown).toContain(
+      "- New page: `files/zh-cn/web/api/htmlvideoelement/height/index.md`",
+    );
+    expect(markdown).toContain("requested a review from a team as a");
+    expect(markdown).toContain("Bot added the");
+    expect(markdown).toContain("### Description\n\nAdd a Simplified");
+    expect(markdown.split("\n").filter((line) => line.trim().length > 0).length).toBeGreaterThan(
+      12,
+    );
+    expect(markdown).not.toContain("pullRequestsConversationsRoute");
+    expect(markdown).not.toContain("contextRegion");
+    expect(markdown).not.toContain("Repository navigation");
+    expect(markdown).not.toContain("Conversation");
+    expect(markdown).not.toContain("[image: @Cnkrru]");
+    expect(markdown).not.toContain("![@Cnkrru]");
+    expect(markdown).not.toContain("avatars.githubusercontent.com");
+  });
+});

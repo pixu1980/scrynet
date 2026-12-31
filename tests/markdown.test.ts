@@ -400,3 +400,42 @@ describe("ilfattoquotidiano card and author normalization", () => {
     expect(normalizeMarkdown(md)).toBe(md);
   });
 });
+
+describe("custom element block traversal and decorative images", () => {
+  it("recurses into custom containers with block descendants and skips JSON payload wrappers", () => {
+    const md = articleToMarkdown({
+      title: "Custom",
+      html: `<div>
+        <my-panel><h2>Panel Heading</h2><p>Panel paragraph.</p><ul><li>First item</li><li>Second item</li></ul></my-panel>
+        <react-partial><script type="application/json">{"payload":"hidden json"}</script></react-partial>
+        <turbo-frame><script type="application/json">{"secret":"hidden secret"}</script><div><p>Visible frame text.</p></div></turbo-frame>
+      </div>`,
+      text: "",
+      links: [],
+      images: [],
+    });
+    expect(md).toContain("## Panel Heading");
+    expect(md).toContain("Panel paragraph.");
+    expect(md).toContain("- First item\n- Second item");
+    expect(md).toContain("Visible frame text.");
+    expect(md).not.toContain("hidden json");
+    expect(md).not.toContain("hidden secret");
+  });
+
+  it("drops avatar and tiny @-icon images while keeping real content images", () => {
+    const md = articleToMarkdown({
+      title: "Images",
+      html: `<p>
+        <img class="avatar avatar-user" src="https://avatars.githubusercontent.com/u/1" alt="@Cnkrru" width="40" height="40">
+        <img src="https://ex.com/tiny.png" alt="@bot" width="20" height="20">
+        <img src="https://ex.com/real.png" alt="Real photo" width="400" height="300">
+      </p>`,
+      text: "",
+      links: [],
+      images: [],
+    });
+    expect(md).not.toContain("@Cnkrru");
+    expect(md).not.toContain("@bot");
+    expect(md).toContain("![Real photo](https://ex.com/real.png)");
+  });
+});

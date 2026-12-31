@@ -1,4 +1,5 @@
 import { parseHTML } from "linkedom";
+import { isDecorativeImage, isNonContentElement } from "../extract/dom.js";
 import type { ExtractedPage } from "../extract/readability.js";
 import { stripControlChars, stripControlCharsPreserveLayout } from "../sanitize.js";
 import { normalizeMarkdown } from "./normalize.js";
@@ -14,7 +15,54 @@ const CONTAINER_TAGS = new Set([
   "HEADER",
   "FOOTER",
   "FIGURE",
+  "DL",
+  "DETAILS",
+  "FIELDSET",
+  "HGROUP",
 ]);
+const CUSTOM_CONTAINER_TAGS = new Set([
+  "TURBO-FRAME",
+  "RAILS-PARTIAL",
+  "REACT-PARTIAL",
+  "REACT-APP",
+  "INCLUDE-FRAGMENT",
+  "TASK-LISTS",
+]);
+const BLOCK_TAGS = new Set([
+  ...CONTAINER_TAGS,
+  ...CUSTOM_CONTAINER_TAGS,
+  "P",
+  "UL",
+  "OL",
+  "LI",
+  "PRE",
+  "BLOCKQUOTE",
+  "TABLE",
+  "HR",
+  "FIGCAPTION",
+  "DT",
+  "DD",
+  "SUMMARY",
+  "ADDRESS",
+]);
+
+function hasBlockDescendant(element: Element): boolean {
+  for (const child of Array.from(element.querySelectorAll("*"))) {
+    const tag = child.tagName.toUpperCase();
+    if (BLOCK_TAGS.has(tag) || HEADING_TAGS[tag] !== undefined) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isBlockContainer(element: Element): boolean {
+  const tag = element.tagName.toUpperCase();
+  if (CONTAINER_TAGS.has(tag) || CUSTOM_CONTAINER_TAGS.has(tag)) {
+    return true;
+  }
+  return tag.includes("-") && hasBlockDescendant(element);
+}
 
 function collapse(text: string): string {
   return stripControlChars(text).replace(/\s+/g, " ").trim();
@@ -31,7 +79,7 @@ function textExcludingBadges(element: Element): string {
     return "";
   }
   const tag = element.tagName.toUpperCase();
-  if (tag === "SCRIPT" || tag === "STYLE" || tag === "IMG" || tag === "SVG") {
+  if (tag === "IMG" || isNonContentElement(element)) {
     return "";
   }
   let out = "";
@@ -118,8 +166,11 @@ function inline(node: Node, linkIndex: Map<string, number>): string {
   }
   const element = node as Element;
   const tag = element.tagName.toUpperCase();
-  if (isEvidenzaBadge(element)) {
+  if (isNonContentElement(element) || isEvidenzaBadge(element)) {
     return "";
+  }
+  if (tag !== "A" && isBlockContainer(element)) {
+    return blocks(element, linkIndex, 0);
   }
   const children = () =>
     Array.from(element.childNodes)
@@ -169,6 +220,13 @@ function inline(node: Node, linkIndex: Map<string, number>): string {
     return `*${children().trim()}*`;
   }
   if (tag === "CODE") {
+    const anchor = element.querySelector("a[href]");
+    if (
+      anchor !== null &&
+      collapse(element.textContent ?? "") === collapse(anchor.textContent ?? "")
+    ) {
+      return children().trim();
+    }
     return `\`${stripControlChars(element.textContent ?? "")}\``;
   }
   if (tag === "BR") {
@@ -183,6 +241,9 @@ function inline(node: Node, linkIndex: Map<string, number>): string {
     return cleaned.length > 0 ? cleaned : raw;
   }
   if (tag === "IMG") {
+    if (isDecorativeImage(element)) {
+      return "";
+    }
     const alt = collapse(element.getAttribute("alt") ?? "");
     const src = element.getAttribute("src") ?? "";
     if (alt.length === 0 || src.length === 0 || /\.svg(?:[?#]|$)/i.test(src)) {
@@ -232,10 +293,7 @@ function listItem(node: Node, marker: string, linkIndex: Map<string, number>, de
       entries.push({ text: block(child, linkIndex, depth + 1), kind: "nested" });
       continue;
     }
-    if (
-      childElement !== null &&
-      ["P", "DIV", "PRE", "BLOCKQUOTE", "TABLE", "FIGURE"].includes(childTag)
-    ) {
+    if (childElement !== null && (BLOCK_TAGS.has(childTag) || isBlockContainer(childElement))) {
       flushInline();
       const text = block(child, linkIndex, depth).trim();
       if (text.length > 0) {
@@ -331,7 +389,7 @@ function block(node: Node, linkIndex: Map<string, number>, depth: number): strin
   }
   const element = node as Element;
   const tag = element.tagName.toUpperCase();
-  if (isEvidenzaBadge(element)) {
+  if (isNonContentElement(element) || isEvidenzaBadge(element)) {
     return "";
   }
   const sectionTitle = sectionHeaderTitle(element);
@@ -367,15 +425,43 @@ function block(node: Node, linkIndex: Map<string, number>, depth: number): strin
   if (tag === "TABLE") {
     return tableBlock(element, linkIndex);
   }
-  if (CONTAINER_TAGS.has(tag)) {
+  if (isBlockContainer(element) || (tag !== "A" && hasBlockDescendant(element))) {
     return blocks(element, linkIndex, depth);
   }
   return inline(element, linkIndex);
 }
 
+function isBlockChild(node: Node): boolean {
+  if (node.nodeType !== 1) {
+    return false;
+  }
+  const element = node as Element;
+  const tag = element.tagName.toUpperCase();
+  if (HEADING_TAGS[tag] !== undefined || BLOCK_TAGS.has(tag) || isBlockContainer(element)) {
+    return true;
+  }
+  return tag !== "A" && hasBlockDescendant(element);
+}
+
 function blocks(parent: Node, linkIndex: Map<string, number>, depth: number): string {
   const parts: string[] = [];
   let cards: string[] = [];
+  let inlineBuffer = "";
+  const flushInline = (): void => {
+    if (inlineBuffer.length === 0) {
+      return;
+    }
+    const text = inlineBuffer
+      .split("\n")
+      .map((line) => line.replace(/[ \t]+/g, " ").trim())
+      .filter((line) => line.length > 0)
+      .join("\n")
+      .trim();
+    inlineBuffer = "";
+    if (text.length > 0) {
+      parts.push(text);
+    }
+  };
   const flushCards = (): void => {
     if (cards.length === 0) {
       return;
@@ -387,9 +473,23 @@ function blocks(parent: Node, linkIndex: Map<string, number>, depth: number): st
     if (child.nodeType !== 1 && child.nodeType !== 3) {
       continue;
     }
-    if (child.nodeType === 3 && (child.textContent ?? "").trim().length === 0) {
+    if (child.nodeType === 1 && isNonContentElement(child as Element)) {
       continue;
     }
+    if (!isBlockChild(child)) {
+      if (child.nodeType === 3 && (child.textContent ?? "").trim().length === 0) {
+        if (inlineBuffer.length > 0) {
+          inlineBuffer += " ";
+        }
+        continue;
+      }
+      const fragment = inline(child, linkIndex);
+      if (fragment.length > 0) {
+        inlineBuffer += fragment;
+      }
+      continue;
+    }
+    flushInline();
     if (child.nodeType === 1) {
       const card = cardTitleLink(child as Element, linkIndex);
       if (card !== null) {
@@ -403,6 +503,7 @@ function blocks(parent: Node, linkIndex: Map<string, number>, depth: number): st
       parts.push(part);
     }
   }
+  flushInline();
   flushCards();
   let out = "";
   for (const part of parts) {

@@ -334,16 +334,19 @@ function isAvatarBlock(block: Block, authors: readonly AuthorOccurrence[] | null
   if (match === null) {
     return false;
   }
+  if (authors === null) {
+    return false;
+  }
   const alt = (match[1] ?? "").trim();
   const url = match[2] ?? "";
-  if (/\/autori?\//i.test(url) || /author/i.test(url)) {
-    return true;
-  }
-  if (authors === null || alt.length === 0) {
+  if (alt.length === 0) {
     return false;
   }
   const key = normalizeAuthorKey(alt);
-  return authors.some((occurrence) => normalizeAuthorKey(occurrence.name) === key);
+  if (authors.some((occurrence) => normalizeAuthorKey(occurrence.name) === key)) {
+    return true;
+  }
+  return /\/autori?\//i.test(url) || /author/i.test(url);
 }
 
 function isRoleBlock(block: Block): boolean {
@@ -667,11 +670,12 @@ function isCardTitle(block: Block): string | null {
   if (block.kind !== "other" || block.lines.length !== 1) {
     return null;
   }
-  let line = (block.lines[0] ?? "").trim();
-  const heading = /^#{1,6}\s+(.+)$/.exec(line);
-  if (heading !== null && heading[1] !== undefined) {
-    line = heading[1].trim();
+  const raw = (block.lines[0] ?? "").trim();
+  const heading = /^#{1,6}\s+(.+)$/.exec(raw);
+  if (heading === null || heading[1] === undefined) {
+    return null;
   }
+  const line = heading[1].trim();
   if (!line.includes("[") || isLabelOnly({ kind: "other", lines: [line] })) {
     return null;
   }

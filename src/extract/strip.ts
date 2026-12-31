@@ -1,3 +1,5 @@
+import { isDecorativeImage, isHiddenElement, visibleTextContent } from "./dom.js";
+
 /** Remove every element matching the blocklist selectors from the document. */
 export function stripElements(document: Document, selectors: readonly string[]): number {
   let removed = 0;
@@ -32,6 +34,12 @@ const NOISE_TAGS = new Set([
   "CANVAS",
   "DIALOG",
   "TEMPLATE",
+  "SCRIPT",
+  "STYLE",
+  "NOSCRIPT",
+  "LINK",
+  "META",
+  "BASE",
 ]);
 
 function paragraphTextLength(element: Element): number {
@@ -67,8 +75,13 @@ export function pruneBoilerplate(document: Document): number {
     if (protectedTags.has(tag)) {
       continue;
     }
+    if (tag === "IMG" && isDecorativeImage(element)) {
+      element.remove();
+      removed += 1;
+      continue;
+    }
     const role = (element.getAttribute("role") ?? "").toLowerCase();
-    const hidden = element.getAttribute("aria-hidden") === "true" || element.hasAttribute("hidden");
+    const hidden = isHiddenElement(element);
     const tagNoise =
       NOISE_TAGS.has(tag) ||
       role === "navigation" ||
@@ -77,9 +90,26 @@ export function pruneBoilerplate(document: Document): number {
       role === "search" ||
       role === "complementary" ||
       hidden;
+    const visibleHeading =
+      tag === "HEADER" &&
+      Array.from(element.querySelectorAll("h1, h2, h3, h4, h5, h6")).some(
+        (heading) => !isHiddenElement(heading) && visibleTextContent(heading).trim().length > 0,
+      );
+    const headerHasProse =
+      tag === "HEADER" &&
+      Array.from(element.querySelectorAll("p")).some(
+        (paragraph) =>
+          !isHiddenElement(paragraph) && visibleTextContent(paragraph).trim().length > 0,
+      );
+    const chromeNavHeader =
+      tag === "HEADER" &&
+      element.querySelector("nav") !== null &&
+      !visibleHeading &&
+      !headerHasProse;
     const contentHeader =
       tag === "HEADER" &&
-      (element.querySelector("h1, h2, h3, h4, h5, h6") !== null ||
+      !chromeNavHeader &&
+      (visibleHeading ||
         element.querySelector("a[href]") !== null ||
         (element.parentElement !== null &&
           element.parentElement.closest("main, article, section") !== null));
