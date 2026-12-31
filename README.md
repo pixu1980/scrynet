@@ -22,8 +22,12 @@ and renders it as clean markdown in an interactive TUI.
 
 ```bash
 brew tap pixu1980/scrynet https://github.com/pixu1980/scrynet.git
+brew trust pixu1980/scrynet   # required on Homebrew 7+ for third-party taps
 brew install scrynet
 ```
+
+On Homebrew 7 and newer, third-party taps must be trusted before their
+formulae can be loaded; `brew trust pixu1980/scrynet` is required once.
 
 ### GitHub Releases
 

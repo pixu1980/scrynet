@@ -54,7 +54,9 @@
       <h2 id="install-title">Install</h2>
       <h3>Homebrew</h3>
       <pre><code>brew tap pixu1980/scrynet https://github.com/pixu1980/scrynet.git
+brew trust pixu1980/scrynet   # required on Homebrew 7+ for third-party taps
 brew install scrynet</code></pre>
+      <p>Homebrew 7+ requires trusting third-party taps once before loading their formulae.</p>
       <h3>GitHub Releases</h3>
       <p>Download <code>scrynet-&lt;version&gt;.tar.gz</code> from the <a href="https://github.com/pixu1980/scrynet/releases">GitHub Releases</a> page, extract it and run <code>node dist/src/index.js --help</code>.</p>
       <h3>From source</h3>
