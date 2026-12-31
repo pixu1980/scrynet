@@ -84,6 +84,7 @@ const ConfigFileSchema = SectionSchema.extend({
   blocklist: z.array(z.string()).optional(),
   trackingParams: z.array(z.string()).optional(),
   keymap: z.record(z.string(), z.string()).optional(),
+  readerMode: z.enum(["reader", "full"]).optional(),
 });
 
 export interface ScrynetConfig {
@@ -104,6 +105,7 @@ export interface ScrynetConfig {
   readonly blocklist: readonly string[];
   readonly trackingParams: readonly string[];
   readonly keymap: Record<string, string>;
+  readonly readerMode: "reader" | "full";
 }
 
 export function defaultConfig(): ScrynetConfig {
@@ -115,6 +117,7 @@ export function defaultConfig(): ScrynetConfig {
     blocklist: [...BUILTIN_BLOCKLIST],
     trackingParams: [...BUILTIN_TRACKING_PARAMS],
     keymap: {},
+    readerMode: "reader",
   };
 }
 
@@ -151,6 +154,7 @@ export function parseConfig(raw: unknown): ScrynetConfig {
     blocklist: [...base.blocklist, ...(parsed.blocklist ?? [])],
     trackingParams: [...base.trackingParams, ...(parsed.trackingParams ?? [])],
     keymap,
+    readerMode: parsed.readerMode ?? base.readerMode,
   };
 }
 

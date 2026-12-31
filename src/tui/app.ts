@@ -1,6 +1,7 @@
 import { homedir } from "node:os";
 import type { ScrynetConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
+import type { ExportFormat } from "../export/formats.js";
 import type { PageImage, PageLink } from "../extract/readability.js";
 import { clearCache } from "../fetch/cache.js";
 import { fetchImage } from "../fetch/image.js";
@@ -28,8 +29,10 @@ import {
 } from "../render/images.js";
 import { articleToMarkdown } from "../render/markdown.js";
 import { type LinkHit, renderLineWithHits, visibleText } from "../render/style.js";
+import { stringWidth } from "../render/width.js";
 import { stripControlChars } from "../sanitize.js";
 import {
+  addReadLater,
   appendHistory,
   type Bookmark,
   bookmarkFolders,
@@ -51,6 +54,7 @@ import {
   LINE_WIDTH_CHOICES,
   loadBookmarks,
   loadHistory,
+  loadReadLater,
   loadSettings,
   mergeBookmarks,
   moveBookmark,
@@ -59,6 +63,8 @@ import {
   parseBookmarksJson,
   RATE_LIMIT_CHOICES,
   READER_MODE_CHOICES,
+  type ReadLaterEntry,
+  removeReadLater,
   renameBookmark,
   SEARCH_ENGINE_CHOICES,
   type SessionState,
@@ -66,6 +72,7 @@ import {
   type SettingsState,
   saveBookmarks,
   saveHistory,
+  saveReadLater,
   saveSession,
   saveSettings,
   TIMEOUT_CHOICES,
@@ -103,6 +110,7 @@ export type AppMode =
   | "search"
   | "palette"
   | "bookmarks"
+  | "readlater"
   | "history"
   | "help"
   | "image"
@@ -274,7 +282,12 @@ export interface AppOptions {
   readonly fetchImageImpl?: (url: string, config: ScrynetConfig) => Promise<Uint8Array>;
   readonly protocol?: ImageProtocol;
   readonly now?: () => number;
-  readonly writeExport?: (markdown: string, title: string) => string;
+  readonly writeExport?: (
+    markdown: string,
+    title: string,
+    format?: ExportFormat,
+    url?: string,
+  ) => string;
 }
 
 const MARGIN = 2;
@@ -403,7 +416,12 @@ export class App {
   private readonly fetchImageImpl: (url: string, config: ScrynetConfig) => Promise<Uint8Array>;
   private readonly protocolValue: ImageProtocol;
   private readonly now: () => number;
-  private readonly writeExport: (markdown: string, title: string) => string;
+  private readonly writeExport: (
+    markdown: string,
+    title: string,
+    format?: ExportFormat,
+    url?: string,
+  ) => string;
   private readonly clipboard: (text: string) => void;
   private readonly clipboardReader: () => void;
   private readonly opener: ((url: string) => void | Promise<void>) | undefined;
@@ -422,6 +440,10 @@ export class App {
   private historyQuery = "";
   private historySelected = 0;
   private readonly historyRowActions = new Map<number, number>();
+  private readonly readLaterRowActions = new Map<number, number>();
+  private readLaterEntries: ReadLaterEntry[];
+  private readLaterSelected = 0;
+  private focusedBlockIndex = -1;
   private hoveredLink: number | null = null;
 
   private selection: Selection | null = null;
@@ -490,6 +512,7 @@ export class App {
     this.keymap = resolveKeymap(this.settingsValue.keymap);
     this.bookmarks = loadBookmarks(this.env, this.home);
     this.historyEntries = loadHistory(this.env, this.home);
+    this.readLaterEntries = loadReadLater(this.env, this.home);
   }
 
   get mode(): AppMode {
@@ -779,6 +802,7 @@ export class App {
       this.selection = null;
     }
     tab.focusedLink = null;
+    this.focusedBlockIndex = -1;
     tab.url = "scrynet://start";
     tab.title = content.title;
     tab.markdown = content.markdown;
@@ -896,6 +920,7 @@ export class App {
       this.selection = null;
     }
     tab.focusedLink = null;
+    this.focusedBlockIndex = -1;
     tab.url = loaded.url;
     tab.title = loaded.article.title;
     tab.markdown = markdown;
@@ -1170,14 +1195,25 @@ export class App {
     this.activateTab((this.activeTabIndex + delta + count) % count);
   }
 
-  private exportCurrent(): void {
+  private exportCurrent(format: ExportFormat = "md"): void {
     const tab = this.tab;
     if (tab.markdown.length === 0) {
       this.message = "Nothing to export";
       return;
     }
-    const path = this.writeExport(tab.markdown, tab.title);
+    const path = this.writeExport(tab.markdown, tab.title, format, tab.url);
     this.message = `Saved ${path}`;
+  }
+
+  /** Export the current page as markdown, HTML or EPUB. */
+  exportPage(format: ExportFormat = "md"): string {
+    const tab = this.tab;
+    if (tab.markdown.length === 0) {
+      throw new Error("Nothing to export");
+    }
+    const path = this.writeExport(tab.markdown, tab.title, format, tab.url);
+    this.message = `Saved ${path}`;
+    return path;
   }
 
   private followLink(index: number): void {
@@ -1398,6 +1434,36 @@ export class App {
         label: "Read later",
         hint: "save/remove current page offline",
         run: () => this.toggleReadLater(),
+      },
+      {
+        label: "Read later list",
+        hint: "open offline pages or remove them",
+        run: () => this.openReadLaterList(),
+      },
+      {
+        label: "Export Markdown",
+        hint: "save .md",
+        run: () => this.exportCurrent("md"),
+      },
+      {
+        label: "Export HTML",
+        hint: "save .html",
+        run: () => this.exportCurrent("html"),
+      },
+      {
+        label: "Export EPUB",
+        hint: "save .epub",
+        run: () => this.exportCurrent("epub"),
+      },
+      {
+        label: "Copy code/table block",
+        hint: "focused or visible block",
+        run: () => this.copyBlockContent(),
+      },
+      {
+        label: "Focus next code/table block",
+        hint: "cycle blocks",
+        run: () => this.focusNextBlock(),
       },
       {
         label: "Copy link URL",
@@ -1761,11 +1827,224 @@ export class App {
   }
 
   private toggleReadLater(): void {
-    this.message = "Read later is available in the reading tools";
+    const tab = this.tab;
+    if (tab.url.length === 0 || tab.markdown.length === 0) {
+      this.message = "Nothing to save for later";
+      return;
+    }
+    const exists = this.readLaterEntries.some((entry) => entry.url === tab.url);
+    if (exists) {
+      this.readLaterEntries = removeReadLater(this.readLaterEntries, tab.url);
+      saveReadLater(this.readLaterEntries, this.env, this.home);
+      this.message = `Removed from read later: ${tab.url}`;
+      return;
+    }
+    const entry: ReadLaterEntry = {
+      url: tab.url,
+      title: tab.title,
+      markdown: tab.markdown,
+      links: tab.links.map((link) => ({ ...link })),
+      images: tab.images.map((image) => ({ ...image })),
+      savedAt: this.now(),
+    };
+    this.readLaterEntries = addReadLater(this.readLaterEntries, entry);
+    saveReadLater(this.readLaterEntries, this.env, this.home);
+    this.message = `Saved for later: ${tab.url}`;
+  }
+
+  private openReadLaterList(): void {
+    this.selection = null;
+    this.message = "";
+    this.modeValue = "readlater";
+    this.readLaterSelected = 0;
+  }
+
+  private selectedReadLater(): ReadLaterEntry | undefined {
+    this.readLaterSelected = Math.max(
+      0,
+      Math.min(this.readLaterSelected, Math.max(0, this.readLaterEntries.length - 1)),
+    );
+    return this.readLaterEntries[this.readLaterSelected];
+  }
+
+  private openReadLaterEntry(entry: ReadLaterEntry): void {
+    const tab = this.tab;
+    tab.navigationVersion += 1;
+    tab.loading = false;
+    tab.loadingUrl = "";
+    tab.spinnerIndex = 0;
+    if (this.tab === tab) {
+      this.selection = null;
+    }
+    tab.focusedLink = null;
+    tab.url = entry.url;
+    tab.title = entry.title;
+    tab.markdown = entry.markdown;
+    tab.doc = this.buildTabDocument(entry.markdown, entry.images);
+    tab.scroll = 0;
+    tab.search = "";
+    tab.matches = [];
+    tab.matchIndex = 0;
+    tab.links = [...entry.links];
+    tab.images = [...entry.images];
+    tab.source = undefined;
+    tab.fromCache = false;
+    tab.notice = "Offline copy";
+    this.focusedBlockIndex = -1;
+    if (this.tab === tab) {
+      this.message = "Offline copy";
+    }
+    const snapshot: TabSnapshot = {
+      url: tab.url,
+      title: tab.title,
+      markdown: tab.markdown,
+      links: [...tab.links],
+      images: [...tab.images],
+      scroll: 0,
+      source: undefined,
+      fromCache: false,
+    };
+    tab.history = tab.history.slice(0, tab.historyIndex + 1);
+    tab.historySnapshots = tab.historySnapshots.slice(0, tab.historyIndex + 1);
+    tab.history.push(tab.url);
+    tab.historySnapshots.push(snapshot);
+    tab.historyIndex = tab.history.length - 1;
+    this.persistSession();
+  }
+
+  private handleReadLaterKey(key: Key): void {
+    if (key.name === "esc") {
+      this.modeValue = "normal";
+      return;
+    }
+    if (key.name === "up") {
+      this.readLaterSelected = Math.max(0, this.readLaterSelected - 1);
+      return;
+    }
+    if (key.name === "down") {
+      this.readLaterSelected += 1;
+      this.selectedReadLater();
+      return;
+    }
+    if (key.name === "enter") {
+      const entry = this.selectedReadLater();
+      if (entry !== undefined) {
+        this.modeValue = "normal";
+        this.openReadLaterEntry(entry);
+      }
+      return;
+    }
+    if (key.name === "delete" || (key.name === "char" && key.char === "d")) {
+      const entry = this.selectedReadLater();
+      if (entry !== undefined) {
+        this.readLaterEntries = removeReadLater(this.readLaterEntries, entry.url);
+        saveReadLater(this.readLaterEntries, this.env, this.home);
+        this.message = `Removed from read later: ${entry.url}`;
+      }
+    }
+  }
+
+  private docBlocks(): Array<{ kind: "code" | "table"; start: number; end: number; text: string }> {
+    const doc = this.tab.doc;
+    const blocks: Array<{ kind: "code" | "table"; start: number; end: number; text: string }> = [];
+    let index = 0;
+    while (index < doc.length) {
+      const line = doc[index];
+      if (line === undefined) {
+        break;
+      }
+      if (line.style === "code") {
+        const start = index;
+        while (index < doc.length && doc[index]?.style === "code") {
+          index += 1;
+        }
+        const end = index - 1;
+        blocks.push({
+          kind: "code",
+          start,
+          end,
+          text: doc
+            .slice(start, index)
+            .map((item) => item.text)
+            .join("\n"),
+        });
+        continue;
+      }
+      if (line.text.trim().startsWith("|")) {
+        const start = index;
+        index += 1;
+        while (index < doc.length) {
+          const next = doc[index]?.text.trim() ?? "";
+          if (next.startsWith("|") || /^-{3,}$/.test(next)) {
+            index += 1;
+          } else {
+            break;
+          }
+        }
+        const end = index - 1;
+        blocks.push({
+          kind: "table",
+          start,
+          end,
+          text: doc
+            .slice(start, index)
+            .map((item) => item.text)
+            .join("\n"),
+        });
+        continue;
+      }
+      index += 1;
+    }
+    return blocks;
+  }
+
+  get focusedBlock(): "code" | "table" | null {
+    const block = this.docBlocks()[this.focusedBlockIndex];
+    return block?.kind ?? null;
+  }
+
+  private focusNextBlock(): void {
+    const blocks = this.docBlocks();
+    if (blocks.length === 0) {
+      this.focusedBlockIndex = -1;
+      this.message = "No code block or table on this page";
+      return;
+    }
+    this.focusedBlockIndex = (this.focusedBlockIndex + 1 + blocks.length) % blocks.length;
+    const block = blocks[this.focusedBlockIndex];
+    if (block !== undefined) {
+      this.ensureLineVisible(block.start);
+      this.message = `Focused ${block.kind} block ${this.focusedBlockIndex + 1}/${blocks.length}`;
+    }
   }
 
   private copyBlockContent(): void {
-    this.message = "No code block or table focused";
+    const blocks = this.docBlocks();
+    if (blocks.length === 0) {
+      this.message = "No code block or table on this page";
+      return;
+    }
+    let block = blocks[this.focusedBlockIndex];
+    if (block === undefined) {
+      const visibleStart = this.tab.scroll;
+      const visibleEnd = this.tab.scroll + this.viewportRows() - 1;
+      block = blocks.find(
+        (candidate) => candidate.end >= visibleStart && candidate.start <= visibleEnd,
+      );
+      if (block === undefined) {
+        block = blocks[0];
+      }
+      const index = block === undefined ? -1 : blocks.indexOf(block);
+      if (index >= 0) {
+        this.focusedBlockIndex = index;
+      }
+    }
+    if (block === undefined) {
+      this.message = "No code block or table on this page";
+      return;
+    }
+    this.clipboard(block.text);
+    this.message = `Copied ${block.kind} block`;
   }
 
   private linkPreviewUrl(): string | null {
@@ -1909,6 +2188,12 @@ export class App {
         return;
       case "prevMatch":
         this.moveMatch(-1);
+        return;
+      case "nextBlock":
+        this.focusNextBlock();
+        return;
+      case "readLaterList":
+        this.openReadLaterList();
         return;
     }
   }
@@ -2069,6 +2354,10 @@ export class App {
     }
     if (this.modeValue === "history") {
       this.handleHistoryKey(key);
+      return;
+    }
+    if (this.modeValue === "readlater") {
+      this.handleReadLaterKey(key);
       return;
     }
     if (this.modeValue === "help") {
@@ -2316,6 +2605,14 @@ export class App {
       if (index !== undefined) {
         this.bookmarkSelected = index;
         this.handleBookmarksKey({ name: "enter" });
+      }
+      return;
+    }
+    if (mode === "readlater" && this.modeValue === "readlater") {
+      const index = this.readLaterRowActions.get(row);
+      if (index !== undefined) {
+        this.readLaterSelected = index;
+        this.handleReadLaterKey({ name: "enter" });
       }
       return;
     }
@@ -2925,6 +3222,8 @@ export class App {
           "Type filter · ↑↓ select · Enter open · d delete · Esc close",
           "↑↓ · Enter · d · Esc",
         ];
+      case "readlater":
+        return ["↑↓ select · Enter open offline · d delete · Esc close", "↑↓ · Enter · d · Esc"];
       case "help":
         return ["any key closes", "any key"];
       case "image":
@@ -2950,7 +3249,7 @@ export class App {
     const dimOpen = theme.colored ? `\x1b[2m${theme.roles.secondary.open}` : "\x1b[2m";
     const dimClose = theme.colored ? `${theme.roles.secondary.close}\x1b[22m` : "\x1b[22m";
     const meta = ` ${stripControlChars(this.statusInfo())} `;
-    const budget = Math.max(1, this.width - meta.length - 1);
+    const budget = Math.max(1, this.width - stringWidth(meta) - 1);
     const hints = this.hintCandidates();
     const shortest = hints[hints.length - 1] ?? "";
     const msg = this.modeValue === "search" ? "" : stripControlChars(this.message);
@@ -2970,7 +3269,7 @@ export class App {
           : "";
       const promptPlain = `/${stripControlChars(this.inputValue)}█${counter}`;
       const prompt = theme.colored ? paintRole(theme, "brand", promptPlain) : promptPlain;
-      const hintBudget = Math.max(1, budget - promptPlain.length - 3);
+      const hintBudget = Math.max(1, budget - stringWidth(promptPlain) - 3);
       const hint = chosenHint.length <= hintBudget ? chosenHint : shortest;
       left = ` ${prompt} · ${dimOpen}${hint}${dimClose}`;
     } else {
@@ -2985,7 +3284,7 @@ export class App {
       left = ` ${msgPart}${dimOpen}${chosenHint}${dimClose}`;
     }
     const leftPlain = stripAnsiText(left);
-    const gap = Math.max(1, this.width - leftPlain.length - meta.length);
+    const gap = Math.max(1, this.width - stringWidth(leftPlain) - stringWidth(meta));
     const metaStyled = theme.colored ? paintRole(theme, "brand", meta) : `\x1b[2m${meta}\x1b[22m`;
     const line = ansiTruncate(`${left}${" ".repeat(gap)}${metaStyled}`, this.width);
     if (theme.roles.surface.open.length > 0) {
@@ -3643,6 +3942,44 @@ export class App {
         return { text: lineIndent(indent, styled), image: null };
       });
     }
+    if (this.modeValue === "readlater") {
+      this.readLaterSelected = Math.max(
+        0,
+        Math.min(this.readLaterSelected, Math.max(0, this.readLaterEntries.length - 1)),
+      );
+      this.readLaterRowActions.clear();
+      const lines: Array<{ readonly text: string; readonly action?: number }> = [
+        { text: "Read later (esc to close)" },
+        { text: "" },
+      ];
+      this.readLaterEntries.forEach((entry, index) => {
+        lines.push({
+          text: `${index + 1}. ${stripControlChars(entry.title)} — ${stripControlChars(entry.url)}`,
+          action: index,
+        });
+      });
+      if (this.readLaterEntries.length === 0) {
+        lines.push({ text: "No saved pages" });
+      }
+      return lines.slice(0, viewport).map((line, index) => {
+        const selected = line.action !== undefined && line.action === this.readLaterSelected;
+        const plain = line.text;
+        let styled: string;
+        if (selected) {
+          styled = `\x1b[1;7m${paintRole(theme, "focus", plain)}\x1b[0m`;
+        } else if (index === 0) {
+          styled = theme.colored ? paintRole(theme, "brand", plain) : plain;
+        } else if (theme.colored) {
+          styled = paintRole(theme, "foreground", plain);
+        } else {
+          styled = plain;
+        }
+        if (line.action !== undefined) {
+          this.readLaterRowActions.set(CONTENT_ROW + index, line.action);
+        }
+        return { text: lineIndent(indent, styled), image: null };
+      });
+    }
     if (this.modeValue === "address" && this.suggestions.length > 0) {
       this.suggestionRowActions.clear();
       return Array.from({ length: viewport }, (_, line) => {
@@ -3675,6 +4012,8 @@ export class App {
     }
     const activeLine = tab.matches[tab.matchIndex];
     const rows: ScreenRow[] = [];
+    const blocks = this.docBlocks();
+    const focusedBlock = blocks[this.focusedBlockIndex];
     for (let i = 0; i < viewport; i += 1) {
       const docIndex = tab.scroll + i;
       const line = tab.doc[docIndex];
@@ -3705,6 +4044,11 @@ export class App {
         ...(tab.focusedLink === null ? {} : { focusedLink: tab.focusedLink }),
         ...(focusedImage ? { focusedImage: true } : {}),
       });
+      const blockFocused =
+        focusedBlock !== undefined &&
+        docIndex >= focusedBlock.start &&
+        docIndex <= focusedBlock.end;
+      const styledText = blockFocused ? `\x1b[7m${styled.text}\x1b[27m` : styled.text;
       if (styled.hits.length > 0) {
         this.linkHits.set(
           firstRow + i,
@@ -3768,7 +4112,7 @@ export class App {
         }
       }
       rows.push({
-        text: lineIndent(indent, styled.text),
+        text: lineIndent(indent, styledText),
         image: rowImage,
         ...(rowImage !== null ? { col: MARGIN + 1 } : {}),
         ...(rowImage !== null && overlay ? { overlay: true } : {}),

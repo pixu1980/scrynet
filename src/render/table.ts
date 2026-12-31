@@ -1,3 +1,5 @@
+import { stringWidth } from "./width.js";
+
 /** Split one pipe-table row into trimmed cell strings. */
 export function splitPipeCells(line: string): string[] {
   let inner = line.trim();
@@ -55,28 +57,28 @@ function visibleMarkdownWidthAt(text: string, depth: number): number {
     const image = /^!\[([^\]]*)\]\([^)]*\)/.exec(rest);
     if (image !== null) {
       const alt = image[1] ?? "";
-      width += Array.from(alt.length > 0 ? `[image: ${alt}]` : "[image]").length;
+      width += stringWidth(alt.length > 0 ? `[image: ${alt}]` : "[image]");
       index += image[0].length;
       continue;
     }
     const reference = /^\[([^\]]+)\]\[(\d+)\]/.exec(rest);
     if (reference !== null) {
       const label = reference[1] ?? "";
-      width += depth < 4 ? visibleMarkdownWidthAt(label, depth + 1) : Array.from(label).length;
+      width += depth < 4 ? visibleMarkdownWidthAt(label, depth + 1) : stringWidth(label);
       index += reference[0].length;
       continue;
     }
     const link = /^\[([^\]]+)\]\([^\s)]+\)/.exec(rest);
     if (link !== null) {
       const label = link[1] ?? "";
-      width += depth < 4 ? visibleMarkdownWidthAt(label, depth + 1) : Array.from(label).length;
+      width += depth < 4 ? visibleMarkdownWidthAt(label, depth + 1) : stringWidth(label);
       index += link[0].length;
       continue;
     }
     if (rest.startsWith("`")) {
       const close = rest.indexOf("`", 1);
       if (close > 0) {
-        width += Array.from(rest.slice(1, close)).length;
+        width += stringWidth(rest.slice(1, close));
         index += close + 1;
         continue;
       }
@@ -90,8 +92,9 @@ function visibleMarkdownWidthAt(text: string, depth: number): number {
       continue;
     }
     const code = text.codePointAt(index) ?? 0;
-    width += 1;
-    index += code > 0xffff ? 2 : 1;
+    const char = String.fromCodePoint(code);
+    width += stringWidth(char);
+    index += char.length;
   }
   return width;
 }
@@ -142,7 +145,7 @@ export function alignPipeTable(
   rows: readonly (readonly string[])[],
   options: AlignTableOptions = {},
 ): string[] {
-  const widthOf = options.widthOf ?? ((cell) => cell.length);
+  const widthOf = options.widthOf ?? ((cell) => stringWidth(cell));
   const source =
     options.dropSeparators === true ? rows.filter((row) => !isTableSeparatorRow(row)) : rows;
   return formatAlignedRows(source, widthOf);
@@ -157,7 +160,7 @@ export function alignTableBlock(
   lines: readonly string[],
   options: AlignTableOptions = {},
 ): AlignedTableLine[] {
-  const widthOf = options.widthOf ?? ((cell) => cell.length);
+  const widthOf = options.widthOf ?? ((cell) => stringWidth(cell));
   const entries: Array<
     { readonly kind: "row"; readonly cells: readonly string[] } | { readonly kind: "divider" }
   > = [];

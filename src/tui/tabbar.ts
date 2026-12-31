@@ -1,3 +1,4 @@
+import { padEndWidth, sliceByWidthWindow, stringWidth } from "../render/width.js";
 import { stripControlChars } from "../sanitize.js";
 import { MONO_THEME, paintRole, type Theme } from "../theme.js";
 import { ansiTruncate, truncate } from "./text.js";
@@ -50,11 +51,12 @@ export class TabBar {
 
   private marqueeWindow(): string {
     const cycle = `${this.marqueeLabel}${" ".repeat(3)}`;
-    if (cycle.length === 0 || this.marqueeInner <= 0) {
+    const cycleWidth = stringWidth(cycle);
+    if (cycleWidth === 0 || this.marqueeInner <= 0) {
       return "";
     }
-    const start = this.marqueeOffset % cycle.length;
-    return `${cycle}${cycle}`.slice(start, start + this.marqueeInner);
+    const start = this.marqueeOffset % cycleWidth;
+    return sliceByWidthWindow(`${cycle}${cycle}`, start, this.marqueeInner);
   }
 
   private rawFor(tab: TabBarTab | undefined, index: number): string {
@@ -90,7 +92,7 @@ export class TabBar {
       this.marqueeOffset = 0;
       this.marqueeAccumulator = 0;
     }
-    const overflow = this.marqueeInner > 0 && raw.length > this.marqueeInner;
+    const overflow = this.marqueeInner > 0 && stringWidth(raw) > this.marqueeInner;
     if (!overflow) {
       this.marqueeOffset = 0;
       this.marqueeAccumulator = 0;
@@ -103,7 +105,7 @@ export class TabBar {
     if (!overflow) {
       return false;
     }
-    this.marqueeOffset = (this.marqueeOffset + 1) % (label.length + 3);
+    this.marqueeOffset = (this.marqueeOffset + 1) % (stringWidth(label) + 3);
     return true;
   }
 
@@ -116,7 +118,7 @@ export class TabBar {
     let moved = false;
     while (this.marqueeAccumulator >= MARQUEE_STEP_MS) {
       this.marqueeAccumulator -= MARQUEE_STEP_MS;
-      this.marqueeOffset = (this.marqueeOffset + 1) % (label.length + 3);
+      this.marqueeOffset = (this.marqueeOffset + 1) % (stringWidth(label) + 3);
       moved = true;
     }
     return moved;
@@ -174,10 +176,10 @@ export class TabBar {
         this.marqueeInner = inner;
       }
       const content = active
-        ? raw.length <= inner
-          ? raw.padEnd(inner)
-          : this.marqueeWindow()
-        : truncate(raw, inner).padEnd(inner);
+        ? stringWidth(raw) <= inner
+          ? padEndWidth(raw, inner)
+          : padEndWidth(this.marqueeWindow(), inner)
+        : padEndWidth(truncate(raw, inner), inner);
       const hovered = i === hover.index;
       let glyphStyle: string;
       if (hover.close) {

@@ -231,10 +231,13 @@ function absolutizeUrls(document: Document, pageUrl: string): void {
   }
 }
 
+export type ExtractionMode = "reader" | "full";
+
 export function extractPage(
   html: string,
   pageUrl: string,
   selectors: readonly string[],
+  mode: ExtractionMode = "reader",
 ): ExtractedPage {
   if (html.trim().length === 0) {
     return { title: pageUrl, html: "", text: "", links: [], images: [] };
@@ -261,17 +264,24 @@ export function extractPage(
   let contentHtml = "";
   let title = "";
   let text = "";
-  try {
-    // Readability mutates the parsed document, so keep the pruned snapshots above.
-    const reader = new Readability(document, { charThreshold: 0, keepClasses: false });
-    const article = reader.parse();
-    if (article !== null && typeof article.content === "string") {
-      contentHtml = article.content;
-      title = stripControlChars((article.title ?? "").trim());
-      text = stripControlCharsPreserveLayout((article.textContent ?? "").trim());
+  if (mode === "full") {
+    const root = mainSnapshot ?? bodySnapshot;
+    contentHtml = root?.html ?? "";
+    text = stripControlCharsPreserveLayout(root?.text ?? "");
+    title = documentTitle;
+  } else {
+    try {
+      // Readability mutates the parsed document, so keep the pruned snapshots above.
+      const reader = new Readability(document, { charThreshold: 0, keepClasses: false });
+      const article = reader.parse();
+      if (article !== null && typeof article.content === "string") {
+        contentHtml = article.content;
+        title = stripControlChars((article.title ?? "").trim());
+        text = stripControlCharsPreserveLayout((article.textContent ?? "").trim());
+      }
+    } catch {
+      contentHtml = "";
     }
-  } catch {
-    contentHtml = "";
   }
 
   if (contentHtml.trim().length > 0) {
@@ -319,7 +329,10 @@ export function extractPage(
       articleLength < mainSnapshot.textLength * 0.5 ||
       extractedLinkCount < mainSnapshot.linkCount * 0.7);
 
-  if (contentHtml.length === 0 || text.length === 0 || listingLike || mainPreferred) {
+  if (
+    mode !== "full" &&
+    (contentHtml.length === 0 || text.length === 0 || listingLike || mainPreferred)
+  ) {
     let root = bodySnapshot;
     const mainCoversPage =
       mainSnapshot !== null &&

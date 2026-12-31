@@ -32,6 +32,8 @@ export const KEY_ACTIONS = [
   "copyBlock",
   "nextMatch",
   "prevMatch",
+  "nextBlock",
+  "readLaterList",
 ] as const;
 
 export type KeyAction = (typeof KEY_ACTIONS)[number];
@@ -68,6 +70,8 @@ export const DEFAULT_KEYMAP: Record<KeyAction, string> = {
   copyBlock: "c",
   nextMatch: "n",
   prevMatch: "N",
+  nextBlock: "C",
+  readLaterList: "l",
 };
 
 const NAMED_KEYS: readonly KeyName[] = [

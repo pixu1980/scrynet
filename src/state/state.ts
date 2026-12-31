@@ -451,6 +451,117 @@ export function saveSession(
   saveState(env, home, "session.json", safe);
 }
 
+export interface ReadLaterLink {
+  readonly index: number;
+  readonly text: string;
+  readonly url: string;
+}
+
+export interface ReadLaterImage {
+  readonly index: number;
+  readonly alt: string;
+  readonly url: string;
+}
+
+export interface ReadLaterEntry {
+  readonly url: string;
+  readonly title: string;
+  readonly markdown: string;
+  readonly links: readonly ReadLaterLink[];
+  readonly images: readonly ReadLaterImage[];
+  readonly savedAt: number;
+}
+
+function parseReadLater(raw: unknown): ReadLaterEntry[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const entries: ReadLaterEntry[] = [];
+  for (const item of raw) {
+    if (
+      !isRecord(item) ||
+      typeof item.url !== "string" ||
+      typeof item.title !== "string" ||
+      typeof item.markdown !== "string"
+    ) {
+      continue;
+    }
+    const links = Array.isArray(item.links)
+      ? item.links.filter(
+          (link): link is ReadLaterLink =>
+            isRecord(link) &&
+            typeof link.index === "number" &&
+            typeof link.text === "string" &&
+            typeof link.url === "string",
+        )
+      : [];
+    const images = Array.isArray(item.images)
+      ? item.images.filter(
+          (image): image is ReadLaterImage =>
+            isRecord(image) &&
+            typeof image.index === "number" &&
+            typeof image.alt === "string" &&
+            typeof image.url === "string",
+        )
+      : [];
+    entries.push({
+      url: stripControlChars(item.url),
+      title: stripControlChars(item.title),
+      markdown: item.markdown,
+      links: links.map((link) => ({
+        index: link.index,
+        text: stripControlChars(link.text),
+        url: stripControlChars(link.url),
+      })),
+      images: images.map((image) => ({
+        index: image.index,
+        alt: stripControlChars(image.alt),
+        url: stripControlChars(image.url),
+      })),
+      savedAt: typeof item.savedAt === "number" ? item.savedAt : 0,
+    });
+  }
+  return entries;
+}
+
+export function loadReadLater(
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): ReadLaterEntry[] {
+  return loadState(env, home, "readlater.json", parseReadLater);
+}
+
+export function saveReadLater(
+  entries: readonly ReadLaterEntry[],
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): void {
+  const safe = entries.map((entry) => ({
+    ...entry,
+    url: stripControlChars(entry.url),
+    title: stripControlChars(entry.title),
+  }));
+  saveState(env, home, "readlater.json", safe);
+}
+
+export function addReadLater(
+  entries: readonly ReadLaterEntry[],
+  entry: ReadLaterEntry,
+): ReadLaterEntry[] {
+  return [...entries.filter((candidate) => candidate.url !== entry.url), entry];
+}
+
+export function removeReadLater(entries: readonly ReadLaterEntry[], url: string): ReadLaterEntry[] {
+  return entries.filter((entry) => entry.url !== url);
+}
+
+export function clearReadLater(
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): void {
+  clearStateFile(env, home, "readlater.json");
+}
+
 export const LINE_WIDTH_CHOICES = [60, 72, 88, 120, "full"] as const;
 export type LineWidthSetting = (typeof LINE_WIDTH_CHOICES)[number];
 export const IMAGE_CHOICES = ["auto", "off"] as const;
@@ -639,6 +750,7 @@ export function effectiveConfig(base: ScrynetConfig, settings: SettingsState): S
     },
     headless: { ...base.headless, enabled: settings.headless },
     mirror: { ...base.mirror, enabled: settings.mirror },
+    readerMode: settings.readerMode,
   };
 }
 

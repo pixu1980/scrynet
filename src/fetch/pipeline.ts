@@ -20,7 +20,12 @@ export interface LoadedPage {
 }
 
 export interface PipelineDeps extends FetchDeps {
-  readonly extract?: (html: string, pageUrl: string, selectors: readonly string[]) => ExtractedPage;
+  readonly extract?: (
+    html: string,
+    pageUrl: string,
+    selectors: readonly string[],
+    mode?: "reader" | "full",
+  ) => ExtractedPage;
   readonly fetchHeadless?: (url: string, config: ScrynetConfig) => Promise<string>;
   readonly fetchMirror?: (url: string, config: ScrynetConfig) => Promise<string>;
 }
@@ -96,7 +101,7 @@ export async function loadPage(
   try {
     const page = await fetchPage(rawUrl, config, deps);
     pageUrl = page.url;
-    httpArticle = extractImpl(page.body, page.url, config.blocklist);
+    httpArticle = extractImpl(page.body, page.url, config.blocklist, config.readerMode);
     if (isBlockedPage(page.body)) {
       blockedReason = `Blocked page returned by ${page.url}`;
     } else if (
@@ -116,7 +121,12 @@ export async function loadPage(
         if (isBlockedPage(rendered)) {
           blockedReason = `Headless render of ${page.url} hit a block page`;
         } else {
-          const renderedArticle = extractImpl(rendered, page.url, config.blocklist);
+          const renderedArticle = extractImpl(
+            rendered,
+            page.url,
+            config.blocklist,
+            config.readerMode,
+          );
           if (textLength(renderedArticle) > textLength(httpArticle)) {
             return {
               url: page.url,
@@ -163,7 +173,7 @@ export async function loadPage(
     try {
       const rendered = await headlessImpl(pageUrl, config);
       if (!isBlockedPage(rendered)) {
-        const article = extractImpl(rendered, pageUrl, config.blocklist);
+        const article = extractImpl(rendered, pageUrl, config.blocklist, config.readerMode);
         if (textLength(article) > 0) {
           return {
             url: pageUrl,
@@ -189,7 +199,7 @@ export async function loadPage(
     try {
       target = sanitizeUrl(rawUrl, config.trackingParams);
       const mirroredHtml = await mirrorImpl(target, config);
-      const article = extractImpl(mirroredHtml, target, config.blocklist);
+      const article = extractImpl(mirroredHtml, target, config.blocklist, config.readerMode);
       if (!isBlockedPage(mirroredHtml) && textLength(article) > 0) {
         cacheMirroredPage(deps, target, mirroredHtml, config.fetch.cacheTtlSeconds);
         return {

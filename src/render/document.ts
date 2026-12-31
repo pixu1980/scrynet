@@ -9,6 +9,7 @@ import {
   isTableDividerLine,
   visibleMarkdownWidth,
 } from "./table.js";
+import { codePointWidth, sliceByWidth, stringWidth } from "./width.js";
 
 export type DocStyle = "heading" | "text" | "code" | "quote" | "list" | "image" | "rule" | "links";
 
@@ -77,16 +78,25 @@ const ACTIVE_CLOSE = "\x1b[0m";
 
 function splitLong(word: string, width: number): string[] {
   const parts: string[] = [];
-  for (let i = 0; i < word.length; i += width) {
-    parts.push(word.slice(i, i + width));
+  let rest = word;
+  while (rest.length > 0 && stringWidth(rest) > width) {
+    const piece = sliceByWidth(rest, width);
+    if (piece.length === 0) {
+      break;
+    }
+    parts.push(piece);
+    rest = rest.slice(piece.length);
   }
-  return parts.length > 0 ? parts : [""];
+  if (rest.length > 0 || parts.length === 0) {
+    parts.push(rest);
+  }
+  return parts;
 }
 
 /** Word-wrap a single line to the terminal width, keeping list hanging indents. */
 export function wrapText(text: string, width: number): string[] {
   const limit = Math.max(4, width);
-  if (text.length <= limit) {
+  if (stringWidth(text) <= limit) {
     return [text];
   }
   const listMatch = /^(\s*(?:[-*+] |\d+\. ))/.exec(text);
@@ -106,7 +116,7 @@ export function wrapText(text: string, width: number): string[] {
   for (const word of words) {
     for (const piece of splitLong(word, pieceWidth)) {
       const candidate = hasWord ? `${line} ${piece}` : `${line}${piece}`;
-      if (candidate.length <= limit) {
+      if (stringWidth(candidate) <= limit) {
         line = candidate;
       } else {
         if (hasWord) {
@@ -172,7 +182,7 @@ function splitInlineWords(body: string): InlineAtom[] {
   };
   const flushWord = (): void => {
     if (chunks.length > 0) {
-      const visibleLength = chunks.reduce((sum, chunk) => sum + chunk.text.length, 0);
+      const visibleLength = chunks.reduce((sum, chunk) => sum + stringWidth(chunk.text), 0);
       words.push({ chunks, visibleLength });
       chunks = [];
     }
@@ -292,7 +302,7 @@ function wrapInline(text: string, width: number): string[] {
   let lineChunks: InlineChunk[] = [];
   let lineLength = 0;
   const capacity = () =>
-    Math.max(1, limit - (lines.length === 0 ? firstPrefix.length : continuePrefix.length));
+    Math.max(1, limit - stringWidth(lines.length === 0 ? firstPrefix : continuePrefix));
   const hasWord = () => lineChunks.length > 0;
   const pushLine = () => {
     const prefix = lines.length === 0 ? firstPrefix : continuePrefix;
@@ -338,12 +348,29 @@ function wrapInline(text: string, width: number): string[] {
           break;
         }
         const remaining = chunk.text.slice(offset);
-        const take = Math.min(remaining.length, remainingCap - taken);
-        if (take > 0) {
-          lineChunks.push({ ...chunk, text: remaining.slice(0, take) });
-          taken += take;
-          lineLength += take;
-          offset += take;
+        let piece = "";
+        let pieceWidth = 0;
+        for (const char of remaining) {
+          const cp = char.codePointAt(0);
+          const charWidth = cp === undefined ? 1 : codePointWidth(cp);
+          if (taken + pieceWidth + charWidth > remainingCap) {
+            break;
+          }
+          piece += char;
+          pieceWidth += charWidth;
+        }
+        if (piece.length > 0) {
+          lineChunks.push({ ...chunk, text: piece });
+          taken += pieceWidth;
+          lineLength += pieceWidth;
+          offset += piece.length;
+        } else if (taken === 0) {
+          const char = Array.from(remaining)[0] ?? "";
+          if (char.length > 0) {
+            lineChunks.push({ ...chunk, text: char });
+            offset += char.length;
+            lineLength += stringWidth(char);
+          }
         }
         if (offset >= chunk.text.length) {
           chunkIndex += 1;

@@ -1,9 +1,11 @@
+import { codePointWidth, sliceByWidth, stringWidth } from "../render/width.js";
+
 export function lineIndent(indent: string, text: string): string {
   return text.length > 0 ? `${indent}${text}` : "";
 }
 
 export function truncate(text: string, width: number): string {
-  return text.length > width ? text.slice(0, width) : text;
+  return stringWidth(text) > width ? sliceByWidth(text, width) : text;
 }
 
 export function stripAnsiText(text: string): string {
@@ -97,17 +99,19 @@ export function applyInverseRange(text: string, startCol: number, endColExclusiv
       index += 2;
       continue;
     }
-    if (!open && visible === startCol) {
+    if (!open && visible >= startCol) {
       out += "\x1b[7m";
       open = true;
     }
-    if (open && visible === endColExclusive) {
+    if (open && visible >= endColExclusive) {
       out += "\x1b[27m";
       open = false;
     }
+    const cp = char.codePointAt(0);
+    const charWidth = cp === undefined ? 1 : codePointWidth(cp);
     out += char;
-    visible += 1;
-    index += 1;
+    visible += charWidth;
+    index += char.length;
   }
   if (open) {
     out += "\x1b[27m";
@@ -190,12 +194,14 @@ export function ansiTruncate(text: string, width: number): string {
       index += 2;
       continue;
     }
-    if (visible >= width) {
+    const cp = char.codePointAt(0);
+    const charWidth = cp === undefined ? 1 : codePointWidth(cp);
+    if (visible + charWidth > width) {
       break;
     }
     out += char;
-    visible += 1;
-    index += 1;
+    visible += charWidth;
+    index += char.length;
   }
   return out;
 }
