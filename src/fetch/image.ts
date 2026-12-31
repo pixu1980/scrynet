@@ -1,4 +1,7 @@
+import { homedir } from "node:os";
 import type { ScrynetConfig } from "../config/config.js";
+import { resolveStateDir } from "../config/paths.js";
+import { readImageCache, writeImageCache } from "./imageCache.js";
 import { assertPublicUrl, isPrivateHost } from "./ssrf.js";
 import { sanitizeUrl } from "./url.js";
 
@@ -8,6 +11,9 @@ export interface ImageDeps {
   readonly fetchImpl?: typeof fetch;
   readonly maxBytes?: number;
   readonly resolveHost?: (hostname: string) => Promise<string[]>;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly home?: string;
+  readonly now?: () => number;
 }
 
 /** Download an image with a size cap. Refuses non-image content types. */
@@ -18,8 +24,20 @@ export async function fetchImage(
 ): Promise<Uint8Array> {
   const fetchImpl = deps.fetchImpl ?? fetch;
   const maxBytes = deps.maxBytes ?? 5 * 1024 * 1024;
+  const env = deps.env ?? process.env;
+  const home = deps.home ?? homedir();
+  const now = deps.now ?? Date.now;
+  const stateDir = resolveStateDir(env, home);
+  const cacheEnabled =
+    config.privateMode !== true && (deps.env !== undefined || deps.home !== undefined);
   const url = sanitizeUrl(rawUrl, config.trackingParams);
   const host = new URL(url).hostname;
+  if (cacheEnabled) {
+    const cachedImage = readImageCache(stateDir, url, config.fetch.cacheTtlSeconds, now);
+    if (cachedImage !== null) {
+      return cachedImage;
+    }
+  }
   if (isPrivateHost(host)) {
     throw new Error(`Refusing to fetch image from private host: ${host}`);
   }
@@ -57,6 +75,19 @@ export async function fetchImage(
   }
   if (bytes.length === 0) {
     throw new Error(`Empty image for ${url}`);
+  }
+  if (cacheEnabled) {
+    writeImageCache(
+      stateDir,
+      url,
+      bytes,
+      config.fetch.cacheTtlSeconds,
+      {
+        maxEntries: config.fetch.imageCacheMaxEntries,
+        maxBytes: config.fetch.imageCacheMaxBytes,
+      },
+      now,
+    );
   }
   return bytes;
 }

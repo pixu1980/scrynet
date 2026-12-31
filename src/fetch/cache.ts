@@ -11,6 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { clearImageCache } from "./imageCache.js";
 
 export interface CacheLimits {
   readonly maxEntries?: number;
@@ -59,6 +60,11 @@ export function readCache(
       return null;
     }
     if (parsed.url !== url || now() - parsed.fetchedAt > ttlSeconds * 1000) {
+      try {
+        unlinkSync(file);
+      } catch {
+        // Best effort expired invalidation.
+      }
       return null;
     }
     return {
@@ -184,11 +190,24 @@ export function pruneCache(
   pruneCacheFiles(dir, "", limits, ttlSeconds > 0 ? now() - ttlSeconds * 1000 : null);
 }
 
-/** Remove all cached pages from the XDG state cache directory. */
+/** Invalidate one cached page URL. */
+export function invalidateCache(baseDir: string, url: string): void {
+  const file = cacheFile(baseDir, url);
+  try {
+    if (existsSync(file)) {
+      unlinkSync(file);
+    }
+  } catch {
+    // Best effort removal.
+  }
+}
+
+/** Remove all cached pages and images from the XDG state cache directory. */
 export function clearCache(baseDir: string): void {
   try {
     rmSync(join(baseDir, "cache"), { recursive: true, force: true });
   } catch {
     // Best effort removal.
   }
+  clearImageCache(baseDir);
 }

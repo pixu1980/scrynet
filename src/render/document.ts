@@ -476,6 +476,13 @@ export function buildDocument(
       lines.push({ text: placeholderFor(image), style: "image", image, ...linkField });
       return;
     }
+    if (box !== undefined && box.cols <= 0) {
+      lines.push({ text: placeholderFor(image), style: "image", image, ...linkField });
+      for (let i = 1; i < box.rows; i += 1) {
+        lines.push({ text: "", style: "text", image: null });
+      }
+      return;
+    }
     if (box !== undefined) {
       const sideImage: SideImage = { image, cols: box.cols, rows: box.rows };
       lines.push({ text: "", style: "image", image, sideImage, ...linkField });

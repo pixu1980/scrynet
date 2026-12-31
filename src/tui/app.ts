@@ -469,6 +469,7 @@ export class App {
   private historyEntries: HistoryEntry[];
   private readonly imageEscapes = new Map<string, string | null>();
   private readonly imageTried = new Set<string>();
+  private readonly imageTimedOut = new Set<string>();
   private readonly imageFetches = new Map<string, Promise<void>>();
   private readonly imageBytes = new Map<string, Uint8Array>();
   private readonly imageSizes = new Map<
@@ -509,7 +510,9 @@ export class App {
     this.width = Math.max(20, options.width ?? 80);
     this.height = Math.max(4, options.height ?? 24);
     this.loadPageImpl = options.loadPageImpl ?? ((url, config) => loadPage(url, config));
-    this.fetchImageImpl = options.fetchImageImpl ?? ((url, config) => fetchImage(url, config));
+    this.fetchImageImpl =
+      options.fetchImageImpl ??
+      ((url, config) => fetchImage(url, config, { env: this.env, home: this.home, now: this.now }));
     this.protocolValue = options.protocol ?? "none";
     this.now = options.now ?? Date.now;
     this.writeExport = options.writeExport ?? defaultWriteExport;
@@ -3016,6 +3019,9 @@ export class App {
   private async fetchImageAsset(url: string, config: ScrynetConfig = this.config): Promise<void> {
     try {
       const bytes = await this.fetchImageImpl(url, config);
+      if (this.imageTimedOut.has(url)) {
+        return;
+      }
       this.imageBytes.set(url, bytes);
       let size: { width: number; height: number } | null = null;
       try {
@@ -3050,8 +3056,10 @@ export class App {
         );
       }
     } catch {
-      this.imageBoxes.set(url, { cols: 0, rows: 0 });
-      this.imageEscapes.set(url, null);
+      if (!this.imageTimedOut.has(url)) {
+        this.imageBoxes.set(url, { cols: 0, rows: 0 });
+        this.imageEscapes.set(url, null);
+      }
     } finally {
       this.imageTried.add(url);
     }
@@ -3076,7 +3084,11 @@ export class App {
   }
 
   private ensureKittyUpload(url: string): void {
-    if (this.protocolValue !== "kitty" || this.kittyUploadQueued.has(url)) {
+    if (
+      this.protocolValue !== "kitty" ||
+      this.kittyUploadQueued.has(url) ||
+      this.imageTimedOut.has(url)
+    ) {
       return;
     }
     const payload = this.kittyPayloads.get(url);
@@ -3099,26 +3111,47 @@ export class App {
     return this.pendingImageUploads.splice(0).join("");
   }
 
+  private markImageTimedOut(url: string): void {
+    if (this.imageTimedOut.has(url)) {
+      return;
+    }
+    this.imageTimedOut.add(url);
+    this.imageTried.add(url);
+    this.imageBoxes.set(url, { cols: 0, rows: IMAGE_ROWS });
+    this.imageEscapes.set(url, null);
+  }
+
   private async prefetchPageImages(
     tab: Tab,
     requestVersion: number,
     markdown: string,
     requestConfig: ScrynetConfig = this.config,
   ): Promise<void> {
-    const urls = referencedImageUrls(markdown).filter((url) => {
-      if (!this.imageTried.has(url)) {
-        return true;
-      }
-      if (this.protocolValue !== "kitty") {
-        return false;
-      }
-      const payload = this.kittyPayloads.get(url);
-      return typeof payload === "string" && !this.kittyUploadQueued.has(url);
-    });
+    const allUrls = referencedImageUrls(markdown);
+    const urls = allUrls
+      .filter((url) => {
+        if (!this.imageTried.has(url)) {
+          return true;
+        }
+        if (this.protocolValue !== "kitty") {
+          return false;
+        }
+        const payload = this.kittyPayloads.get(url);
+        return typeof payload === "string" && !this.kittyUploadQueued.has(url);
+      })
+      .slice(0, Math.max(1, requestConfig.fetch.imagePrefetchMaxImages));
     if (urls.length === 0) {
       return;
     }
-    const concurrency = Math.min(5, urls.length);
+    const deadline = Date.now() + Math.max(1, requestConfig.fetch.imagePrefetchTimeoutMs);
+    const delay = (ms: number) =>
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, Math.max(0, ms));
+      });
+    const concurrency = Math.min(
+      Math.max(1, requestConfig.fetch.imagePrefetchConcurrency),
+      urls.length,
+    );
     let nextIndex = 0;
     const worker = async (): Promise<void> => {
       for (;;) {
@@ -3130,9 +3163,21 @@ export class App {
         if (url === undefined) {
           return;
         }
-        await this.loadImageAsset(url, requestConfig);
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          this.markImageTimedOut(url);
+          continue;
+        }
+        await Promise.race([this.loadImageAsset(url, requestConfig), delay(remaining)]);
         if (tab.closed || tab.navigationVersion !== requestVersion) {
           return;
+        }
+        if (this.imageTimedOut.has(url)) {
+          continue;
+        }
+        if (Date.now() >= deadline) {
+          this.markImageTimedOut(url);
+          continue;
         }
         if (this.protocolValue === "kitty") {
           this.ensureKittyUpload(url);
@@ -3140,6 +3185,14 @@ export class App {
       }
     };
     await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    if (tab.closed || tab.navigationVersion !== requestVersion) {
+      return;
+    }
+    for (const url of urls) {
+      if (!this.imageTried.has(url) && !this.imageBoxes.has(url)) {
+        this.markImageTimedOut(url);
+      }
+    }
   }
 
   /**

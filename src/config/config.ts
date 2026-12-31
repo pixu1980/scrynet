@@ -64,6 +64,11 @@ const SectionSchema = z.object({
       cacheTtlSeconds: z.number().int().nonnegative(),
       cacheMaxEntries: z.number().int().positive(),
       cacheMaxBytes: z.number().int().positive(),
+      imagePrefetchTimeoutMs: z.number().int().positive(),
+      imagePrefetchConcurrency: z.number().int().positive(),
+      imagePrefetchMaxImages: z.number().int().positive(),
+      imageCacheMaxEntries: z.number().int().positive(),
+      imageCacheMaxBytes: z.number().int().positive(),
     })
     .partial()
     .optional(),
@@ -112,6 +117,11 @@ export interface ScrynetConfig {
     readonly cacheTtlSeconds: number;
     readonly cacheMaxEntries: number;
     readonly cacheMaxBytes: number;
+    readonly imagePrefetchTimeoutMs: number;
+    readonly imagePrefetchConcurrency: number;
+    readonly imagePrefetchMaxImages: number;
+    readonly imageCacheMaxEntries: number;
+    readonly imageCacheMaxBytes: number;
   };
   readonly headless: {
     readonly enabled: boolean;
@@ -139,6 +149,11 @@ export function defaultConfig(): ScrynetConfig {
       cacheTtlSeconds: 3600,
       cacheMaxEntries: 200,
       cacheMaxBytes: 25 * 1024 * 1024,
+      imagePrefetchTimeoutMs: 3000,
+      imagePrefetchConcurrency: 5,
+      imagePrefetchMaxImages: 50,
+      imageCacheMaxEntries: 100,
+      imageCacheMaxBytes: 20 * 1024 * 1024,
     },
     headless: { enabled: true, thresholdChars: 300 },
     mirror: { enabled: false, baseUrl: "" },
@@ -261,6 +276,14 @@ export function parseConfig(raw: unknown): ScrynetConfig {
       cacheTtlSeconds: parsed.fetch?.cacheTtlSeconds ?? base.fetch.cacheTtlSeconds,
       cacheMaxEntries: parsed.fetch?.cacheMaxEntries ?? base.fetch.cacheMaxEntries,
       cacheMaxBytes: parsed.fetch?.cacheMaxBytes ?? base.fetch.cacheMaxBytes,
+      imagePrefetchTimeoutMs:
+        parsed.fetch?.imagePrefetchTimeoutMs ?? base.fetch.imagePrefetchTimeoutMs,
+      imagePrefetchConcurrency:
+        parsed.fetch?.imagePrefetchConcurrency ?? base.fetch.imagePrefetchConcurrency,
+      imagePrefetchMaxImages:
+        parsed.fetch?.imagePrefetchMaxImages ?? base.fetch.imagePrefetchMaxImages,
+      imageCacheMaxEntries: parsed.fetch?.imageCacheMaxEntries ?? base.fetch.imageCacheMaxEntries,
+      imageCacheMaxBytes: parsed.fetch?.imageCacheMaxBytes ?? base.fetch.imageCacheMaxBytes,
     },
     headless: {
       enabled: parsed.headless?.enabled ?? base.headless.enabled,
