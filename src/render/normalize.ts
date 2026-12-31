@@ -43,7 +43,6 @@ interface InlineToken {
 }
 
 const FENCE = /^\s*```/;
-const LIST_ITEM = /^\s*(?:[-*+] |\d+\. )/;
 const BULLET_LIST_ITEM = /^\s*(?:[-*+] |\d+\. |• )/;
 const LINK_DEF = /^\s*\[\d+\]\s+\S+$/;
 const LINKS_HEADING = /^##\s+Links\s*$/;

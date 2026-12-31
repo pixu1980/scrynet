@@ -33,7 +33,6 @@ import {
   appendHistory,
   type Bookmark,
   CACHE_TTL_CHOICES,
-  type CacheTtlPreset,
   clearBookmarks,
   clearHistory,
   clearSession,
@@ -42,17 +41,13 @@ import {
   effectiveConfig,
   type HistoryEntry,
   IMAGE_CHOICES,
-  type ImageSetting,
   LINE_WIDTH_CHOICES,
-  type LineWidthSetting,
   loadBookmarks,
   loadHistory,
   loadSettings,
   normalizeSettings,
   RATE_LIMIT_CHOICES,
-  type RateLimitPreset,
   SEARCH_ENGINE_CHOICES,
-  type SearchEngineSetting,
   type SessionState,
   type SessionTab,
   type SettingsState,
@@ -61,10 +56,9 @@ import {
   saveSession,
   saveSettings,
   TIMEOUT_CHOICES,
-  type TimeoutPreset,
   toggleBookmark,
 } from "../state/state.js";
-import { paintRole, resolveTheme, THEME_NAMES, type Theme, type ThemeName } from "../theme.js";
+import { paintRole, resolveTheme, type Theme, type ThemeName } from "../theme.js";
 import { defaultWriteExport } from "./export.js";
 import type { Key, MouseKey } from "./keys.js";
 import { parseKeys } from "./keys.js";

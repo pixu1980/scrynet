@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -12,7 +12,6 @@ import {
   loadBookmarks,
   loadHistory,
   loadSession,
-  loadSettings,
   saveSession,
   saveSettings,
 } from "../src/state/state.js";

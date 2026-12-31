@@ -322,7 +322,7 @@ describe("normalization in articleToMarkdown", () => {
   it("drops repeated card eyebrow labels and duplicate blocks while keeping links", () => {
     const cards = Array.from(
       { length: 4 },
-      (_, index) =>
+      () =>
         `<article class="art-video"><div class="light-up">News to go</div><div class="title"></div></article>`,
     ).join("");
     const md = articleToMarkdown({
