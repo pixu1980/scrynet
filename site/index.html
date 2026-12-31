@@ -38,12 +38,15 @@
     <section id="features" aria-labelledby="features-title">
       <h2 id="features-title">Features</h2>
       <ul>
-        <li>Plain HTTP(S) fetch with transparent <code>scrynet/&lt;version&gt;</code> user agent, per-host rate limit, timeout and cache; no page JavaScript on the HTTP path.</li>
-        <li>Boilerplate pruning and Readability extraction; feeds and portal listings keep the full pruned main container.</li>
-        <li>Optional headless fallback in system Chrome and optional reader mirror for blocked sites.</li>
-        <li>Clean markdown rendering with ANSI styles, OSC 8 links, inline images (kitty, iTerm2, sixel) and zoom modal.</li>
-        <li>Browser-style tabs with marquee titles, hover close, session restore, history snapshots, bookmarks, search and export.</li>
-        <li>Theme-safe monochrome styling; no hard-coded truecolor.</li>
+        <li>Plain HTTP(S) fetch with transparent <code>scrynet/&lt;version&gt;</code> user agent, per-host rate limit, timeout, bounded TTL/LRU cache and cache invalidation; no page JavaScript on the HTTP path.</li>
+        <li>Boilerplate pruning and Readability extraction; reader vs full-page pruned-main mode; RSS/Atom feed discovery/reader; configurable extractor module/command hook.</li>
+        <li>Optional headless fallback in system Chrome; reader mirror off by default with explicit opt-in; per-site hostname overrides.</li>
+        <li>Command palette, address suggestions, bookmarks/history managers with folders and JSON/HTML import/export, start page, keymap overrides and live find bar.</li>
+        <li>Read later offline pages, export Markdown/HTML/EPUB, code/table block copy, link preview, copy link/open browser and external editor/pager actions.</li>
+        <li>Clean markdown rendering with ANSI styles, OSC 8 links, inline images (kitty, iTerm2, sixel), bounded prefetch with stable placeholders and image cache LRU.</li>
+        <li>Browser-style tabs with private tabs, clear-on-exit, session restore, history snapshots, bookmarks, search and display-width aware wrapping for CJK/emoji.</li>
+        <li>Line-by-line screen-reader mode, WCAG contrast checks for all themes and theme-safe monochrome styling.</li>
+        <li>CLI <code>--dump --json</code>, bookmark import/export, shell completions and man page.</li>
       </ul>
     </section>
 
@@ -70,14 +73,17 @@ pnpm link --global</code></pre>
           <tr><th scope="col">Key</th><th scope="col">Action</th></tr>
         </thead>
         <tbody>
-          <tr><td><code>o</code> / <code>Ctrl-L</code> / click URL bar</td><td>Edit the current URL</td></tr>
-          <tr><td><code>b</code> / <code>f</code></td><td>Back / forward (cached rendered snapshot)</td></tr>
+          <tr><td><code>Ctrl-K</code></td><td>Command palette (actions, history, bookmarks, themes, settings, data clears)</td></tr>
+          <tr><td><code>o</code> / <code>Ctrl-L</code> / click URL bar</td><td>Edit URL with history/bookmark suggestions (<code>Tab</code> accept)</td></tr>
+          <tr><td><code>b</code> / <code>f</code>, <code>r</code> / <code>R</code></td><td>Back/forward, reload, reader/full-page toggle</td></tr>
           <tr><td><code>j</code> <code>k</code> <code>d</code> <code>u</code> <code>g</code> <code>G</code> / <code>Space</code></td><td>Scroll line / page / top / bottom</td></tr>
-          <tr><td><code>/</code></td><td>Search in page (<code>n</code>/<code>N</code> next/prev)</td></tr>
+          <tr><td><code>/</code> / <code>Ctrl-F</code></td><td>Live find bar with counter (<code>n</code>/<code>N</code> wrap next/prev)</td></tr>
           <tr><td><code>Tab</code> / <code>Shift-Tab</code>, <code>Enter</code></td><td>Focus next/previous link, follow focused link</td></tr>
-          <tr><td><code>m</code> / <code>v</code></td><td>Toggle bookmark / bookmarks list</td></tr>
-          <tr><td><code>t</code> <code>w</code> <code>]</code> <code>[</code> / <code>Ctrl-T</code> <code>Ctrl-W</code></td><td>New / close / next / previous tab</td></tr>
-          <tr><td><code>E</code></td><td>Export current page markdown</td></tr>
+          <tr><td><code>m</code> / <code>v</code> / <code>H</code></td><td>Toggle bookmark / bookmarks manager / history manager</td></tr>
+          <tr><td><code>L</code> / <code>l</code>, <code>y</code> / <code>O</code></td><td>Save/remove read later / list; copy link URL / open in browser</td></tr>
+          <tr><td><code>C</code> / <code>c</code>, <code>e</code> / <code>p</code></td><td>Focus/copy code-table block; external editor/pager</td></tr>
+          <tr><td><code>P</code>, <code>t</code> <code>w</code> <code>]</code> <code>[</code></td><td>Private tab; new/close/next/previous tab</td></tr>
+          <tr><td><code>E</code></td><td>Export current page (palette: Markdown/HTML/EPUB)</td></tr>
           <tr><td><code>Ctrl-C</code> / <code>Cmd-C</code>, <code>Ctrl-V</code> / <code>Cmd-V</code></td><td>Copy selection / paste into URL or search</td></tr>
           <tr><td><code>?</code> / <code>q</code></td><td>Help / quit</td></tr>
         </tbody>
@@ -86,7 +92,7 @@ pnpm link --global</code></pre>
 
     <section id="privacy" aria-labelledby="privacy-title">
       <h2 id="privacy-title">Privacy and security</h2>
-      <p>ScryNet collects no telemetry. Local config and state live in <code>~/.config/scrynet</code> and <code>~/.local/state/scrynet</code> with 0700/0600 permissions. Read <a href="https://github.com/pixu1980/scrynet/blob/main/PRIVACY.md">PRIVACY.md</a> and <a href="https://github.com/pixu1980/scrynet/blob/main/SECURITY.md">SECURITY.md</a> for data retention, clearing steps, headless Chrome behavior, reader mirror behavior and reporting vulnerabilities.</p>
+      <p>ScryNet collects no telemetry. Local config and state live in <code>~/.config/scrynet</code> and <code>~/.local/state/scrynet</code> with 0700/0600 permissions. Private tabs skip history/cache/session; clear-on-exit is configurable; the reader mirror is off by default; SSRF checks and cache LRU limits are built in. Read <a href="https://github.com/pixu1980/scrynet/blob/main/PRIVACY.md">PRIVACY.md</a> and <a href="https://github.com/pixu1980/scrynet/blob/main/SECURITY.md">SECURITY.md</a> for data retention, clearing steps, headless Chrome, reader mirror, extractor hooks and reporting vulnerabilities.</p>
     </section>
 
     <section id="brand" aria-labelledby="brand-title">

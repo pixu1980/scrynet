@@ -333,15 +333,13 @@ const HELP_LINES = [
   "m            toggle bookmark · v bookmarks manager (filter/rename/folder/delete)",
   "H            history manager (filter/open/delete)",
   "↑↓ PgUp/PgDn  settings rows · ←→ change · Enter/Space activate · Esc close",
-  "⌂            site root (click home icon or site name)",
   "E            export markdown (palette: export Markdown / HTML / EPUB)",
   "L / l        save or remove read later / open read later offline list",
+  "e / p        open current markdown in external editor / pager",
   "y / O        copy focused link URL / open focused link in system browser",
   "C / c        focus next code/table block / copy focused or visible block",
-  "Tab/S-Tab    focus next / previous link",
-  "Enter        open focused link (or 1-9 numbered link)",
-  "P            new private tab (no history, cache or session persistence)",
-  "t w ] [      new tab / close tab / next tab / prev tab",
+  "Tab/S-Tab Enter  focus next/previous link · open focused link (1-9 links)",
+  "P            private tab (no history/cache/session) · t w ] [ tabs",
   "q            quit",
 ];
 

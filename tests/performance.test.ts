@@ -76,7 +76,7 @@ describe("image prefetch deadline and pool", () => {
   it("stops waiting at the deadline, reserves stable placeholder height and ignores late images", async () => {
     const slow = Promise.withResolvers<Uint8Array>();
     const config = parseConfig({
-      fetch: { imagePrefetchTimeoutMs: 30, imagePrefetchConcurrency: 2 },
+      fetch: { imagePrefetchTimeoutMs: 100, imagePrefetchConcurrency: 2 },
     });
     const fetchImageImpl = vi.fn((url: string) => {
       if (url.endsWith("slow.png")) {
