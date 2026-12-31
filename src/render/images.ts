@@ -466,6 +466,7 @@ export interface KittyImageOptions {
   readonly rows?: number;
   readonly imageId?: number;
   readonly moveCursor?: boolean;
+  readonly transmitOnly?: boolean;
   readonly crop?: KittyCrop;
 }
 
@@ -483,7 +484,7 @@ export function allocateImageId(): number {
 }
 
 function kittyControls(options: KittyImageOptions): string[] {
-  const params = ["a=T", "f=100", "q=2"];
+  const params = [options.transmitOnly === true ? "a=t" : "a=T", "f=100", "q=2"];
   if (options.moveCursor === false) {
     params.push("C=1");
   }

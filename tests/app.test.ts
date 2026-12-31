@@ -17,6 +17,7 @@ import {
   saveSettings,
 } from "../src/state/state.js";
 import { App } from "../src/tui/app.js";
+import { runTerminal } from "../src/tui/terminal.js";
 
 function testPng(width = 64, height = 64): Uint8Array {
   const rgba = new Uint8Array(width * height * 4);
@@ -368,8 +369,13 @@ describe("App images", () => {
     const fetchImage = vi.fn(async () => testPng());
     const app = imageApp("kitty", fetchImage).app;
     await app.openUrl("https://ex.com/a");
-    const row = app.render().find((image) => image.image?.includes("\x1b_Ga=T"));
-    expect(row?.image).toContain("\x1b_Ga=T");
+    const uploads = app.drainImageUploads();
+    expect(uploads).toContain("\x1b_Ga=t");
+    expect(uploads).toContain("f=100");
+    expect(uploads).toContain("i=");
+    const row = app.render().find((image) => image.image?.includes("\x1b_Ga=p"));
+    expect(row?.image).toContain("\x1b_Ga=p");
+    expect(row?.image).not.toContain("a=t");
     // Square image: fitted to 8 rows x 16 cols and left-aligned in the margin
     expect(row?.image).toMatch(/c=16,r=8/);
     expect(row?.col).toBe(3);
@@ -411,7 +417,7 @@ describe("App images", () => {
     const beside = app.activeTab.doc[imageDoc + 1];
     expect(beside?.text).toBe(`${" ".repeat(18)}after`);
     const atTop = app.render();
-    expect(atTop[4 + imageDoc]?.image).toContain("\x1b_Ga=T");
+    expect(atTop[4 + imageDoc]?.image).toContain("\x1b_Ga=p");
     expect(atTop[4 + imageDoc]?.image).toContain("r=6");
     expect(atTop[4 + imageDoc]?.image).toContain("y=0");
     expect(atTop[4 + imageDoc]?.image).toContain("h=48");
@@ -427,15 +433,18 @@ describe("App images", () => {
     const app = imageApp("kitty", async () => testPng()).app;
     await app.openUrl("https://ex.com/a");
     await app.loadVisibleImages();
-    const first = app.render().find((row) => row.image?.includes("\x1b_Ga=T"));
-    expect(first?.image).toMatch(/i=\d+/);
-    expect(first?.image).not.toContain("a=p");
-    const id = /i=(\d+)/.exec(first?.image ?? "")?.[1];
+    const uploads = app.drainImageUploads();
+    expect(uploads).toContain("\x1b_Ga=t");
+    expect(uploads).not.toContain("a=p");
+    const uploadId = /i=(\d+)/.exec(uploads)?.[1];
+    expect(uploadId).toBeDefined();
+    const first = app.render().find((row) => row.image?.includes("\x1b_Ga=p"));
+    expect(first?.image).toContain(`i=${uploadId}`);
+    expect(first?.image).toContain("c=16,r=8");
     const second = app.render().find((row) => row.image?.includes("\x1b_Ga=p"));
-    expect(second?.image).toContain(`i=${id}`);
-    expect(second?.image).toMatch(/c=16,r=8/);
+    expect(second?.image).toContain(`i=${uploadId}`);
+    expect(second?.image).toContain("c=16,r=8");
     expect(second?.image).not.toContain("m=0;");
-    expect((second?.image ?? "").length).toBeLessThan((first?.image ?? "").length);
   });
 
   it("crops partially scrolled Kitty images and keeps them clickable", async () => {
@@ -478,7 +487,7 @@ describe("App images", () => {
     app.handleKeys("\x1b[<0;3;5m");
     expect(app.mode).toBe("image");
     const modal = app.render();
-    expect(modal.some((row) => row.image?.includes("\x1b_Ga=T"))).toBe(true);
+    expect(modal.some((row) => row.image?.includes("\x1b_Ga=p"))).toBe(true);
   });
 
   it("renders consecutive linked images at full fit rows without collapsing", async () => {
@@ -533,6 +542,129 @@ describe("App images", () => {
     app.handleKeys("j".repeat(8));
     const scrolled = app.render();
     expect(scrolled.some((row) => row.image?.includes("r=1;"))).toBe(false);
+  });
+
+  it("preuploads every displayed Kitty image before first paint and scrolls without payloads", async () => {
+    const png = testPng(64, 64);
+    const payload = Buffer.from(png).toString("base64");
+    const fetchImage = vi.fn(async (_url: string) => png);
+    const app = makeApp({
+      protocol: "kitty",
+      width: 80,
+      height: 20,
+      loadPageImpl: async (url) => ({
+        url,
+        article: article({
+          html: `<p>start</p><img src="https://ex.com/top.png" alt="top"><p>${"paragraph words ".repeat(80)}</p><img src="https://ex.com/low.png" alt="low"><p>end</p>`,
+          images: [
+            { index: 1, alt: "top", url: "https://ex.com/top.png" },
+            { index: 2, alt: "low", url: "https://ex.com/low.png" },
+          ],
+        }),
+        usedHeadless: false,
+      }),
+      fetchImageImpl: fetchImage,
+    }).app;
+    await app.openUrl("https://ex.com/a");
+    expect(fetchImage).toHaveBeenCalledTimes(2);
+
+    const writes: string[] = [];
+    const dataHandlers: Array<(chunk: Buffer | string) => void> = [];
+    const stdout = {
+      isTTY: true,
+      columns: 80,
+      rows: 20,
+      write(text: string) {
+        writes.push(text);
+        return true;
+      },
+      on() {
+        return this;
+      },
+      off() {
+        return this;
+      },
+    };
+    const stdin = {
+      isTTY: true,
+      setRawMode() {},
+      resume() {},
+      pause() {},
+      on(event: "data", listener: (chunk: Buffer | string) => void) {
+        if (event === "data") {
+          dataHandlers.push(listener);
+        }
+        return this;
+      },
+      off() {
+        return this;
+      },
+    };
+    const send = (text: string) => {
+      for (const handler of dataHandlers) {
+        handler(text);
+      }
+    };
+    const running = runTerminal(app, { stdin, stdout });
+    const firstFrame = writes.find((chunk) => chunk.includes("\x1b[?2026h"));
+    expect(firstFrame).toBeDefined();
+    // Both images, including the below-the-fold one, are transmitted before placements.
+    expect((firstFrame ?? "").split("\x1b_Ga=t").length - 1).toBe(2);
+    expect(firstFrame).not.toContain("\x1b_Ga=T");
+    expect(firstFrame?.indexOf("\x1b_Ga=t")).toBeLessThan(firstFrame?.indexOf("\x1b_Ga=p") ?? 0);
+    expect(firstFrame).toContain(payload.slice(0, 80));
+
+    writes.length = 0;
+    send("j");
+    await app.settle();
+    await Promise.resolve();
+    const scrollFrames = writes.filter((chunk) => chunk.includes("\x1b[?2026h"));
+    expect(scrollFrames.length).toBeGreaterThan(0);
+    for (const frame of scrollFrames) {
+      expect(frame).not.toContain("\x1b_Ga=t");
+      expect(frame).not.toContain("\x1b_Ga=T");
+      expect(frame).not.toContain(payload.slice(0, 80));
+      expect(frame).not.toContain("a=d,d=a");
+    }
+    expect(scrollFrames.some((frame) => frame.includes("\x1b_Ga=p"))).toBe(true);
+    expect(scrollFrames.some((frame) => frame.includes("a=d,d=c"))).toBe(true);
+    expect(fetchImage).toHaveBeenCalledTimes(2);
+
+    send("q");
+    await running;
+  });
+
+  it("ignores stale prefetched images after navigation but uploads them for the active page", async () => {
+    const slow = Promise.withResolvers<Uint8Array>();
+    const fetchImage = vi.fn((url: string) => {
+      if (url.endsWith("slow.png")) {
+        return slow.promise;
+      }
+      return Promise.resolve(testPng(64, 64));
+    });
+    const app = makeApp({
+      protocol: "kitty",
+      fetchImageImpl: fetchImage,
+      loadPageImpl: async (url) => ({
+        url,
+        article: article({
+          html: `<p>${url}</p><img src="https://ex.com/slow.png" alt="slow">`,
+          images: [{ index: 1, alt: "slow", url: "https://ex.com/slow.png" }],
+        }),
+        usedHeadless: false,
+      }),
+    }).app;
+    const first = app.openUrl("https://ex.com/one");
+    await Promise.resolve();
+    const second = app.openUrl("https://ex.com/two");
+    slow.resolve(testPng(64, 64));
+    await Promise.all([first, second]);
+    expect(app.activeTab.url).toBe("https://ex.com/two");
+    // The stale completion is ignored; the active page uploads the image exactly once.
+    const uploads = app.drainImageUploads();
+    expect(uploads.split("\x1b_Ga=t").length - 1).toBe(1);
+    expect(uploads).toContain("i=");
+    expect(app.render().some((row) => row.image?.includes("\x1b_Ga=p"))).toBe(true);
   });
 
   it("skips image fetching when the protocol is none", async () => {

@@ -1,6 +1,7 @@
 import {
   deleteAllKittyImages,
   deleteAllKittyPlacements,
+  type ImageProtocol,
   wrapTmuxPassthrough,
 } from "../render/images.js";
 import type { App, ScreenRow } from "./app.js";
@@ -124,9 +125,189 @@ export function frameString(
   return out;
 }
 
+function rowsEqual(a: ScreenRow, b: ScreenRow): boolean {
+  return (
+    a.text === b.text &&
+    a.image === b.image &&
+    a.col === b.col &&
+    a.bar === b.bar &&
+    a.overlay === b.overlay
+  );
+}
+
+function rowsEqualIgnoringBar(a: ScreenRow, b: ScreenRow): boolean {
+  return a.text === b.text && a.image === b.image && a.col === b.col && a.overlay === b.overlay;
+}
+
+interface Placement {
+  readonly row: number;
+  readonly col: number;
+  readonly command: string;
+}
+
+function collectPlacements(rows: readonly ScreenRow[]): Placement[] {
+  const placements: Placement[] = [];
+  rows.forEach((row, index) => {
+    if (row.image !== null) {
+      placements.push({ row: index, col: (row.col ?? 1) - 1, command: row.image });
+    }
+  });
+  return placements;
+}
+
+function placementKey(placement: Placement): string {
+  return `${placement.row}:${placement.col}:${placement.command}`;
+}
+
+function writeRowText(out: string[], row: ScreenRow, rowIndex: number, width: number): void {
+  const bar = row.bar === undefined ? "" : `${ESC}${rowIndex + 1};${width}H${row.bar}`;
+  out.push(`${ESC}${rowIndex + 1};1H${ESC}2K`);
+  if (row.image !== null && row.overlay !== true) {
+    if (bar.length > 0) {
+      out.push(bar);
+    }
+    return;
+  }
+  if (row.text.includes("\x1b[")) {
+    out.push(row.text);
+  } else {
+    out.push(row.text.length > width ? row.text.slice(0, width) : row.text);
+  }
+  if (bar.length > 0) {
+    out.push(bar);
+  }
+}
+
+export interface DifferentialFrameOptions {
+  readonly rows: readonly ScreenRow[];
+  readonly previousRows: readonly ScreenRow[];
+  readonly width: number;
+  readonly protocol: ImageProtocol;
+  readonly tmux?: boolean;
+}
+
+export interface DifferentialFrameResult {
+  readonly frame: string;
+  readonly changed: boolean;
+}
+
+/**
+ * Compose a minimal frame diff. Text rows are written only when changed;
+ * unchanged Kitty placements stay on screen, changed/removed placements are
+ * deleted individually at their old cell and visible new placements are drawn
+ * as lightweight placement commands. No uploads or payloads are emitted here.
+ */
+export function composeDifferentialFrame(
+  options: DifferentialFrameOptions,
+): DifferentialFrameResult {
+  const { rows, previousRows, width, protocol, tmux = false } = options;
+  const parts: string[] = [];
+  for (let index = 0; index < rows.length; index += 1) {
+    const row = rows[index];
+    if (row === undefined) {
+      continue;
+    }
+    const previous = previousRows[index];
+    if (previous !== undefined && rowsEqual(previous, row)) {
+      continue;
+    }
+    if (previous !== undefined && rowsEqualIgnoringBar(previous, row)) {
+      if (row.bar !== undefined) {
+        parts.push(`${ESC}${index + 1};${width}H${row.bar}`);
+      }
+      continue;
+    }
+    writeRowText(parts, row, index, width);
+  }
+
+  const oldPlacements = collectPlacements(previousRows);
+  const newPlacements = collectPlacements(rows);
+  const oldUsed = new Array<boolean>(oldPlacements.length).fill(false);
+  const newKept = new Array<boolean>(newPlacements.length).fill(false);
+  for (let newIndex = 0; newIndex < newPlacements.length; newIndex += 1) {
+    const candidate = newPlacements[newIndex];
+    if (candidate === undefined) {
+      continue;
+    }
+    const newRow = rows[candidate.row];
+    const oldRow = previousRows[candidate.row];
+    if (
+      newRow === undefined ||
+      oldRow === undefined ||
+      oldRow.image === null ||
+      oldRow.image !== candidate.command ||
+      (oldRow.col ?? 1) - 1 !== candidate.col ||
+      oldRow.text !== newRow.text ||
+      oldRow.overlay !== newRow.overlay
+    ) {
+      continue;
+    }
+    const key = placementKey(candidate);
+    const oldIndex = oldPlacements.findIndex(
+      (placement, index) => !oldUsed[index] && placementKey(placement) === key,
+    );
+    if (oldIndex >= 0) {
+      oldUsed[oldIndex] = true;
+      newKept[newIndex] = true;
+    }
+  }
+
+  if (protocol === "kitty") {
+    const deleteAtCursor = tmux
+      ? wrapTmuxPassthrough("\x1b_Ga=d,d=c,q=2\x1b\\")
+      : "\x1b_Ga=d,d=c,q=2\x1b\\";
+    for (let index = 0; index < oldPlacements.length; index += 1) {
+      if (oldUsed[index] === true) {
+        continue;
+      }
+      const placement = oldPlacements[index];
+      if (placement === undefined) {
+        continue;
+      }
+      parts.push(`${ESC}${placement.row + 1};${placement.col + 1}H${deleteAtCursor}`);
+    }
+  }
+  for (let index = 0; index < newPlacements.length; index += 1) {
+    if (newKept[index] === true) {
+      continue;
+    }
+    const placement = newPlacements[index];
+    if (placement === undefined) {
+      continue;
+    }
+    parts.push(`${ESC}${placement.row + 1};${placement.col + 1}H${placement.command}`);
+  }
+  const frame = parts.join("");
+  return { frame, changed: frame.length > 0 };
+}
+
+export interface TerminalInput {
+  readonly isTTY?: boolean;
+  setRawMode(mode: boolean): unknown;
+  resume(): unknown;
+  pause(): unknown;
+  on(event: "data", listener: (chunk: Buffer | string) => void): unknown;
+  off(event: "data", listener: (chunk: Buffer | string) => void): unknown;
+}
+
+export interface TerminalOutput {
+  readonly isTTY?: boolean;
+  readonly columns?: number;
+  readonly rows?: number;
+  write(text: string): unknown;
+  on(event: "resize", listener: () => void): unknown;
+  off(event: "resize", listener: () => void): unknown;
+}
+
+export interface TerminalIO {
+  readonly stdin?: TerminalInput;
+  readonly stdout?: TerminalOutput;
+}
+
 /** Drive the App on a real TTY: raw input, resize handling, alternate screen. */
-export function runTerminal(app: App): Promise<void> {
-  const { stdin, stdout } = process;
+export function runTerminal(app: App, io: TerminalIO = {}): Promise<void> {
+  const stdin = (io.stdin ?? process.stdin) as unknown as TerminalInput;
+  const stdout = (io.stdout ?? process.stdout) as unknown as TerminalOutput;
   if (stdin.isTTY !== true || stdout.isTTY !== true) {
     return Promise.reject(new Error("scrynet requires an interactive TTY"));
   }
@@ -158,8 +339,7 @@ export function runTerminal(app: App): Promise<void> {
     let done = false;
     let painting = false;
     let lastFrame = "";
-    let lastImageSig = "";
-    let imagesOnScreen = false;
+    let previousRows: readonly ScreenRow[] = [];
 
     const finish = () => {
       if (done) {
@@ -182,15 +362,20 @@ export function runTerminal(app: App): Promise<void> {
       if (done) {
         return;
       }
+      const uploads = app.drainImageUploads();
       const rows = app.render();
-      const decision = imagePaintDecision(rows, lastImageSig, imagesOnScreen);
-      if (decision.drawImages) {
-        lastImageSig = decision.signature;
+      const composed = composeDifferentialFrame({
+        rows,
+        previousRows,
+        width: cols,
+        protocol: app.protocol,
+        tmux,
+      });
+      if (uploads.length === 0 && !composed.changed) {
+        return;
       }
-      imagesOnScreen = rows.some((row) => row.image !== null);
-      const candidate = syncFrame(
-        frameString(rows, cols, decision.clear ? clearImages : "", decision.drawImages),
-      );
+      previousRows = rows;
+      const candidate = syncFrame(`${uploads}${composed.frame}`);
       const { frame, changed } = nextFrame(lastFrame, candidate);
       if (!changed) {
         return;
@@ -248,8 +433,11 @@ export function runTerminal(app: App): Promise<void> {
     const onResize = () => {
       ({ cols, rows } = terminalSize(stdout.columns, stdout.rows));
       app.resize(cols, rows);
+      if (clearImages.length > 0) {
+        stdout.write(clearImages);
+      }
       lastFrame = "";
-      lastImageSig = "";
+      previousRows = [];
       paint();
     };
 

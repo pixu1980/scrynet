@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  composeDifferentialFrame,
   frameString,
   imagePaintDecision,
   imageSignature,
@@ -163,6 +164,91 @@ describe("imagePaintDecision", () => {
     const decision = imagePaintDecision(withImage, "", false);
     expect(decision.drawImages).toBe(true);
     expect(decision.clear).toBe(true);
+  });
+});
+
+describe("composeDifferentialFrame", () => {
+  const placement = (id: number, rows: number, crop = "") =>
+    `\x1b_Ga=p,q=2,C=1,i=${id},c=16,r=${rows}${crop}\x1b\\`;
+  const page = (
+    overrides: {
+      readonly text?: string;
+      readonly image?: string | null;
+      readonly bar?: string;
+      readonly overlay?: boolean;
+    } = {},
+  ) => ({
+    text: overrides.text ?? "line",
+    image: overrides.image ?? null,
+    ...(overrides.bar === undefined ? {} : { bar: overrides.bar }),
+    ...(overrides.overlay === undefined ? {} : { overlay: overrides.overlay }),
+  });
+
+  it("keeps unchanged placements untouched when an unrelated row changes", () => {
+    const previous = [
+      page({ text: "status" }),
+      page({ image: placement(1, 4) }),
+      page({ text: "footer" }),
+    ];
+    const rows = [
+      page({ text: "status changed" }),
+      page({ image: placement(1, 4) }),
+      page({ text: "footer" }),
+    ];
+    const result = composeDifferentialFrame({
+      rows,
+      previousRows: previous,
+      width: 40,
+      protocol: "kitty",
+    });
+    expect(result.changed).toBe(true);
+    expect(result.frame).toContain("status changed");
+    expect(result.frame).not.toContain("a=p");
+    expect(result.frame).not.toContain("a=d,d=");
+  });
+
+  it("updates only the changed placement and crop on scroll", () => {
+    const previous = [
+      page({ text: "top" }),
+      page({ text: "", image: placement(1, 6, ",y=0,h=48"), overlay: true }),
+      page({ text: "", image: placement(2, 4), overlay: true }),
+    ];
+    const rows = [
+      page({ text: "scrolled" }),
+      page({ text: "", overlay: true }),
+      page({ text: "", image: placement(1, 6, ",y=16,h=48"), overlay: true }),
+    ];
+    const result = composeDifferentialFrame({
+      rows,
+      previousRows: previous,
+      width: 40,
+      protocol: "kitty",
+    });
+    expect(result.frame).toContain("a=d,d=c");
+    expect(result.frame).not.toContain("a=d,d=a");
+    expect(result.frame).not.toContain("a=t");
+    expect(result.frame).not.toContain("a=T");
+    expect(result.frame).toContain("i=1,c=16,r=6,y=16,h=48");
+    expect(result.frame).not.toContain("i=2");
+  });
+
+  it("writes only the scrollbar when an image and its text stay unchanged", () => {
+    const previous = [page({ image: placement(1, 4), bar: "a" })];
+    const rows = [page({ image: placement(1, 4), bar: "b" })];
+    const result = composeDifferentialFrame({
+      rows,
+      previousRows: previous,
+      width: 20,
+      protocol: "kitty",
+    });
+    expect(result.frame).toBe("\x1b[1;20Hb");
+  });
+
+  it("emits no frame when nothing changed", () => {
+    const rows = [page({ text: "same" }), page({ image: placement(1, 4) })];
+    expect(
+      composeDifferentialFrame({ rows, previousRows: rows, width: 20, protocol: "kitty" }),
+    ).toEqual({ frame: "", changed: false });
   });
 });
 

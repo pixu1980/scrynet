@@ -255,6 +255,14 @@ describe("Kitty image protocol helpers", () => {
     expect(chunks.join("")).toBe(base64);
   });
 
+  it("encodes transmit-only uploads without placement or cursor controls", () => {
+    const encoded = encodeKitty("AAAA", { imageId: 7, transmitOnly: true });
+    expect(encoded).toBe("\x1b_Ga=t,f=100,q=2,i=7;AAAA\x1b\\");
+    expect(encoded).not.toContain("a=T");
+    expect(encoded).not.toContain("a=p");
+    expect(encoded).not.toContain("c=");
+  });
+
   it("builds placement-only commands with optional source crop controls", () => {
     expect(kittyPlacement({ imageId: 42, columns: 20, rows: 4 })).toBe(
       "\x1b_Ga=p,q=2,C=1,i=42,c=20,r=4\x1b\\",

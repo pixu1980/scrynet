@@ -399,7 +399,9 @@ export class App {
   >();
   private readonly kittyIds = new Map<string, number>();
   private readonly kittyUploaded = new Set<number>();
+  private readonly kittyUploadQueued = new Set<string>();
   private readonly kittyPayloads = new Map<string, string | null>();
+  private readonly pendingImageUploads: string[] = [];
   private readonly linkHits = new Map<number, readonly LinkHit[]>();
   private readonly imageHits = new Map<number, ImageHit>();
   private readonly tabBar = new TabBar();
@@ -504,7 +506,6 @@ export class App {
   resize(width: number, height: number): void {
     this.width = Math.max(20, width);
     this.height = Math.max(4, height);
-    this.kittyUploaded.clear();
     for (const [url, size] of this.imageSizes) {
       const fit = fitImageToCells(size.width, size.height, this.sideImageMaxCols(), IMAGE_ROWS);
       this.imageBoxes.set(url, fit);
@@ -1779,13 +1780,28 @@ export class App {
     } catch {
       fit = null;
     }
-    const imageId = this.protocolValue === "kitty" ? this.kittyImageId(this.modal.url) : undefined;
-    const sequence =
-      fit === null ? null : imageEscape(this.protocolValue, bytes, fit.cols, fit.rows, imageId);
-    if (sequence !== null && imageId !== undefined) {
-      this.kittyUploaded.add(imageId);
-    }
     const tmux = (this.env.TMUX ?? "").length > 0;
+    if (this.protocolValue === "kitty") {
+      const payload = this.kittyPayloads.get(this.modal.url);
+      let sequence: string | null = null;
+      if (fit !== null && typeof payload === "string") {
+        sequence = kittyPlacement({
+          imageId: this.kittyImageId(this.modal.url),
+          columns: fit.cols,
+          rows: fit.rows,
+        });
+      }
+      const modalEscape = tmux && sequence !== null ? wrapTmuxPassthrough(sequence) : sequence;
+      this.modal = {
+        ...this.modal,
+        fit,
+        escape: modalEscape,
+        failed: fit === null || sequence === null,
+      };
+      return;
+    }
+    const sequence =
+      fit === null ? null : imageEscape(this.protocolValue, bytes, fit.cols, fit.rows);
     const modalEscape = tmux && sequence !== null ? wrapTmuxPassthrough(sequence) : sequence;
     this.modal = {
       ...this.modal,
@@ -1811,6 +1827,8 @@ export class App {
     const bytes = this.imageBytes.get(image.url);
     if (bytes !== undefined && !unsupported) {
       this.buildModalEscape(bytes);
+    } else if (!unsupported && this.imageTried.has(image.url)) {
+      this.modal = { ...this.modal, failed: true };
     }
   }
 
@@ -1872,41 +1890,19 @@ export class App {
     return id;
   }
 
-  private kittyPayload(url: string): string | null {
-    if (this.kittyPayloads.has(url)) {
-      return this.kittyPayloads.get(url) ?? null;
-    }
-    const bytes = this.imageBytes.get(url);
-    const payload = bytes === undefined ? null : kittyImageData(bytes);
-    this.kittyPayloads.set(url, payload);
-    return payload;
-  }
-
   private kittyInlineEscape(
     url: string,
     columns: number,
     rows: number,
     crop: { readonly sourceY: number; readonly sourceHeight: number } | null,
   ): string | null {
-    const payload = this.kittyPayload(url);
-    if (payload === null) {
+    const payload = this.kittyPayloads.get(url);
+    if (typeof payload !== "string") {
       return null;
     }
     const imageId = this.kittyImageId(url);
     const cropOption = crop === null ? {} : { crop };
-    const uploaded = this.kittyUploaded.has(imageId);
-    const sequence = uploaded
-      ? kittyPlacement({ imageId, columns, rows, ...cropOption })
-      : encodeKitty(payload, {
-          columns,
-          rows,
-          imageId,
-          moveCursor: false,
-          ...cropOption,
-        });
-    if (!uploaded) {
-      this.kittyUploaded.add(imageId);
-    }
+    const sequence = kittyPlacement({ imageId, columns, rows, ...cropOption });
     return (this.env.TMUX ?? "").length > 0 ? wrapTmuxPassthrough(sequence) : sequence;
   }
 
@@ -1983,8 +1979,18 @@ export class App {
       }
       this.imageSizes.set(url, size);
       const fit = fitImageToCells(size.width, size.height, this.sideImageMaxCols(), IMAGE_ROWS);
-      this.imageBoxes.set(url, fit);
-      if (this.protocolValue !== "kitty") {
+      if (this.protocolValue === "kitty") {
+        const payload = kittyImageData(bytes);
+        if (payload === null) {
+          this.imageBoxes.set(url, { cols: 0, rows: 0 });
+          this.imageEscapes.set(url, null);
+          return;
+        }
+        this.kittyPayloads.set(url, payload);
+        this.kittyImageId(url);
+        this.imageBoxes.set(url, fit);
+      } else {
+        this.imageBoxes.set(url, fit);
         const sequence = imageEscape(this.protocolValue, bytes, fit.cols, fit.rows);
         const tmux = (this.env.TMUX ?? "").length > 0;
         this.imageEscapes.set(
@@ -2018,12 +2024,45 @@ export class App {
     return task;
   }
 
+  private ensureKittyUpload(url: string): void {
+    if (this.protocolValue !== "kitty" || this.kittyUploadQueued.has(url)) {
+      return;
+    }
+    const payload = this.kittyPayloads.get(url);
+    if (typeof payload !== "string") {
+      return;
+    }
+    const imageId = this.kittyImageId(url);
+    const sequence = encodeKitty(payload, { imageId, transmitOnly: true });
+    const wrapped = (this.env.TMUX ?? "").length > 0 ? wrapTmuxPassthrough(sequence) : sequence;
+    this.pendingImageUploads.push(wrapped);
+    this.kittyUploadQueued.add(url);
+    this.kittyUploaded.add(imageId);
+  }
+
+  /** Drain queued transmit-only image uploads (called by the terminal before painting). */
+  drainImageUploads(): string {
+    if (this.pendingImageUploads.length === 0) {
+      return "";
+    }
+    return this.pendingImageUploads.splice(0).join("");
+  }
+
   private async prefetchPageImages(
     tab: Tab,
     requestVersion: number,
     markdown: string,
   ): Promise<void> {
-    const urls = referencedImageUrls(markdown).filter((url) => !this.imageTried.has(url));
+    const urls = referencedImageUrls(markdown).filter((url) => {
+      if (!this.imageTried.has(url)) {
+        return true;
+      }
+      if (this.protocolValue !== "kitty") {
+        return false;
+      }
+      const payload = this.kittyPayloads.get(url);
+      return typeof payload === "string" && !this.kittyUploadQueued.has(url);
+    });
     if (urls.length === 0) {
       return;
     }
@@ -2040,6 +2079,12 @@ export class App {
           return;
         }
         await this.loadImageAsset(url);
+        if (tab.closed || tab.navigationVersion !== requestVersion) {
+          return;
+        }
+        if (this.protocolValue === "kitty") {
+          this.ensureKittyUpload(url);
+        }
       }
     };
     await Promise.all(Array.from({ length: concurrency }, () => worker()));
