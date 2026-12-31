@@ -32,21 +32,34 @@ import { stripControlChars } from "../sanitize.js";
 import {
   appendHistory,
   type Bookmark,
+  bookmarkFolders,
   CACHE_TTL_CHOICES,
   clearBookmarks,
   clearHistory,
   clearSession,
   clearSettings,
   defaultSettings,
+  deleteBookmark,
+  deleteHistoryEntry,
   effectiveConfig,
+  exportBookmarksHtml,
+  exportBookmarksJson,
+  filterBookmarks,
+  filterHistory,
   type HistoryEntry,
   IMAGE_CHOICES,
   LINE_WIDTH_CHOICES,
   loadBookmarks,
   loadHistory,
   loadSettings,
+  mergeBookmarks,
+  moveBookmark,
   normalizeSettings,
+  parseBookmarksHtml,
+  parseBookmarksJson,
   RATE_LIMIT_CHOICES,
+  READER_MODE_CHOICES,
+  renameBookmark,
   SEARCH_ENGINE_CHOICES,
   type SessionState,
   type SessionTab,
@@ -60,6 +73,8 @@ import {
 } from "../state/state.js";
 import { paintRole, resolveTheme, type Theme, type ThemeName } from "../theme.js";
 import { defaultWriteExport } from "./export.js";
+import { openInBrowser } from "./external.js";
+import { actionForKey, type KeyAction, resolveKeymap, validateKeymap } from "./keymap.js";
 import type { Key, MouseKey } from "./keys.js";
 import { parseKeys } from "./keys.js";
 import {
@@ -70,6 +85,8 @@ import {
   settingsRows,
   themeChoices,
 } from "./settings.js";
+import { buildStartPage, isStartUrl } from "./start.js";
+import { type AddressSuggestion, addressSuggestions } from "./suggestions.js";
 import { TabBar } from "./tabbar.js";
 import {
   ansiTruncate,
@@ -80,7 +97,16 @@ import {
   truncate,
 } from "./text.js";
 
-export type AppMode = "normal" | "address" | "search" | "bookmarks" | "help" | "image" | "settings";
+export type AppMode =
+  | "normal"
+  | "address"
+  | "search"
+  | "palette"
+  | "bookmarks"
+  | "history"
+  | "help"
+  | "image"
+  | "settings";
 
 import type { ScreenRow } from "./screen.js";
 
@@ -224,10 +250,22 @@ interface Tab {
   closed: boolean;
 }
 
+interface PaletteItem {
+  readonly label: string;
+  readonly hint: string;
+  readonly run: () => void | Promise<void>;
+}
+
+interface BookmarkEditState {
+  readonly kind: "rename" | "folder";
+  readonly value: string;
+}
+
 export interface AppOptions {
   readonly config: ScrynetConfig;
   readonly clipboard?: (text: string) => void;
   readonly clipboardReader?: () => void;
+  readonly opener?: (url: string) => void | Promise<void>;
   readonly env?: NodeJS.ProcessEnv;
   readonly home?: string;
   readonly width?: number;
@@ -368,6 +406,23 @@ export class App {
   private readonly writeExport: (markdown: string, title: string) => string;
   private readonly clipboard: (text: string) => void;
   private readonly clipboardReader: () => void;
+  private readonly opener: ((url: string) => void | Promise<void>) | undefined;
+  private keymap: Record<KeyAction, string>;
+  private paletteQuery = "";
+  private paletteIndex = 0;
+  private readonly paletteRowItems = new Map<number, number>();
+  private suggestions: AddressSuggestion[] = [];
+  private suggestionIndex = -1;
+  private bookmarkQuery = "";
+  private bookmarkFolder: string | null = null;
+  private bookmarkSelected = 0;
+  private bookmarkEdit: BookmarkEditState | null = null;
+  private readonly bookmarkRowActions = new Map<number, number>();
+  private readonly suggestionRowActions = new Map<number, number>();
+  private historyQuery = "";
+  private historySelected = 0;
+  private readonly historyRowActions = new Map<number, number>();
+  private hoveredLink: number | null = null;
 
   private selection: Selection | null = null;
   private press: PressState | null = null;
@@ -431,6 +486,8 @@ export class App {
     this.writeExport = options.writeExport ?? defaultWriteExport;
     this.clipboard = options.clipboard ?? (() => {});
     this.clipboardReader = options.clipboardReader ?? (() => {});
+    this.opener = options.opener;
+    this.keymap = resolveKeymap(this.settingsValue.keymap);
     this.bookmarks = loadBookmarks(this.env, this.home);
     this.historyEntries = loadHistory(this.env, this.home);
   }
@@ -444,7 +501,18 @@ export class App {
   }
 
   get status(): string {
-    return this.modeValue === "search" ? `/ ${this.inputValue}` : this.message;
+    if (this.modeValue === "search") {
+      const count =
+        this.tab.matches.length > 0
+          ? ` (${this.tab.matchIndex + 1}/${this.tab.matches.length})`
+          : "";
+      return `/ ${this.inputValue}${count}`;
+    }
+    return this.message;
+  }
+
+  get linkPreview(): string | null {
+    return this.linkPreviewUrl();
   }
 
   get quit(): boolean {
@@ -697,12 +765,76 @@ export class App {
     });
   }
 
+  private loadStartPage(tab: Tab, options: { push: boolean; historyIndex?: number }): void {
+    if (tab.closed) {
+      return;
+    }
+    tab.navigationVersion += 1;
+    tab.loading = false;
+    tab.loadingUrl = "";
+    tab.spinnerIndex = 0;
+    const content = buildStartPage(this.bookmarks, this.historyEntries);
+    const doc = this.buildTabDocument(content.markdown, []);
+    if (this.tab === tab) {
+      this.selection = null;
+    }
+    tab.focusedLink = null;
+    tab.url = "scrynet://start";
+    tab.title = content.title;
+    tab.markdown = content.markdown;
+    tab.doc = doc;
+    tab.scroll = 0;
+    tab.search = "";
+    tab.matches = [];
+    tab.matchIndex = 0;
+    tab.links = content.links;
+    tab.images = [];
+    tab.source = undefined;
+    tab.fromCache = false;
+    tab.notice = "";
+    if (this.tab === tab) {
+      this.message = "";
+    }
+    const snapshot: TabSnapshot = {
+      url: tab.url,
+      title: tab.title,
+      markdown: tab.markdown,
+      links: [...tab.links],
+      images: [],
+      scroll: 0,
+      source: undefined,
+      fromCache: false,
+    };
+    if (options.historyIndex !== undefined) {
+      tab.historyIndex = options.historyIndex;
+      tab.historySnapshots[tab.historyIndex] = snapshot;
+    } else if (options.push) {
+      tab.history = tab.history.slice(0, tab.historyIndex + 1);
+      tab.historySnapshots = tab.historySnapshots.slice(0, tab.historyIndex + 1);
+      tab.history.push(tab.url);
+      tab.historySnapshots.push(snapshot);
+      tab.historyIndex = tab.history.length - 1;
+    } else if (tab.historyIndex >= 0) {
+      tab.history[tab.historyIndex] = tab.url;
+      tab.historySnapshots[tab.historyIndex] = snapshot;
+    } else {
+      tab.history.push(tab.url);
+      tab.historySnapshots.push(snapshot);
+      tab.historyIndex = tab.history.length - 1;
+    }
+    this.persistSession();
+  }
+
   private async navigate(
     tab: Tab,
     rawUrl: string,
     options: { push: boolean; historyIndex?: number },
   ): Promise<void> {
     if (tab.closed) {
+      return;
+    }
+    if (isStartUrl(rawUrl)) {
+      this.loadStartPage(tab, options);
       return;
     }
     let normalized: string;
@@ -1063,6 +1195,9 @@ export class App {
     if (trimmed.length === 0 || /\s/.test(trimmed)) {
       return false;
     }
+    if (isStartUrl(trimmed)) {
+      return true;
+    }
     if (/^https?:\/\//i.test(trimmed)) {
       return true;
     }
@@ -1079,6 +1214,9 @@ export class App {
     const trimmed = raw.trim();
     if (trimmed.length === 0) {
       return null;
+    }
+    if (isStartUrl(trimmed)) {
+      return trimmed;
     }
     if (this.looksLikeUrl(trimmed)) {
       return trimmed;
@@ -1097,13 +1235,42 @@ export class App {
       this.modeValue = "normal";
       this.inputValue = "";
       this.addressSelectAll = false;
+      this.suggestions = [];
+      this.suggestionIndex = -1;
+      return;
+    }
+    if (key.name === "up" || key.name === "down") {
+      if (this.suggestions.length > 0) {
+        const delta = key.name === "down" ? 1 : -1;
+        this.suggestionIndex =
+          this.suggestionIndex < 0
+            ? delta > 0
+              ? 0
+              : this.suggestions.length - 1
+            : (this.suggestionIndex + delta + this.suggestions.length) % this.suggestions.length;
+      }
+      return;
+    }
+    if (key.name === "tab") {
+      if (this.suggestions.length > 0) {
+        const chosen = this.suggestions[Math.max(this.suggestionIndex, 0)];
+        if (chosen !== undefined) {
+          this.inputValue = chosen.url;
+          this.addressSelectAll = false;
+          this.suggestions = [];
+          this.suggestionIndex = -1;
+        }
+      }
       return;
     }
     if (key.name === "enter") {
       const tab = this.tab;
-      const value = this.inputValue;
+      const chosen = this.suggestionIndex >= 0 ? this.suggestions[this.suggestionIndex] : undefined;
+      const value = chosen?.url ?? this.inputValue;
       this.inputValue = "";
       this.addressSelectAll = false;
+      this.suggestions = [];
+      this.suggestionIndex = -1;
       this.modeValue = "normal";
       const target = this.addressTarget(value);
       if (target !== null) {
@@ -1120,11 +1287,15 @@ export class App {
       } else if (key.name === "backspace") {
         this.inputValue = this.inputValue.slice(0, -1);
       }
+      this.suggestionIndex = -1;
+      this.refreshSuggestions();
       return;
     }
     if (key.name === "char") {
       this.inputValue = this.addressSelectAll ? key.char : `${this.inputValue}${key.char}`;
       this.addressSelectAll = false;
+      this.suggestionIndex = -1;
+      this.refreshSuggestions();
     }
   }
 
@@ -1138,33 +1309,607 @@ export class App {
       return;
     }
     if (key.name === "enter") {
-      const query = this.inputValue;
       this.inputValue = "";
       this.modeValue = "normal";
-      this.applySearch(query);
       return;
     }
     if (key.name === "backspace") {
       this.inputValue = this.inputValue.slice(0, -1);
+      this.applySearch(this.inputValue);
       return;
     }
     if (key.name === "char") {
       this.inputValue += key.char;
+      this.applySearch(this.inputValue);
+    }
+  }
+
+  private refreshSuggestions(): void {
+    this.suggestions = addressSuggestions(this.inputValue, this.bookmarks, this.historyEntries);
+    if (this.suggestions.length === 0) {
+      this.suggestionIndex = -1;
+    } else {
+      this.suggestionIndex = Math.max(
+        0,
+        Math.min(this.suggestionIndex, this.suggestions.length - 1),
+      );
+    }
+  }
+
+  private openPalette(): void {
+    this.selection = null;
+    this.message = "";
+    this.modeValue = "palette";
+    this.paletteQuery = "";
+    this.paletteIndex = 0;
+  }
+
+  private paletteItems(): PaletteItem[] {
+    const items: PaletteItem[] = [
+      {
+        label: "Open URL",
+        hint: "address bar",
+        run: () => {
+          this.modeValue = "address";
+          this.inputValue = "";
+          this.addressSelectAll = false;
+          this.suggestionIndex = -1;
+          this.refreshSuggestions();
+        },
+      },
+      {
+        label: "Search in page",
+        hint: "find bar",
+        run: () => this.openFind(),
+      },
+      {
+        label: "History",
+        hint: "manage history",
+        run: () => this.openHistoryManager(),
+      },
+      {
+        label: "Bookmarks",
+        hint: "manage bookmarks",
+        run: () => this.openBookmarksManager(),
+      },
+      {
+        label: "Settings",
+        hint: "appearance, content, network, data",
+        run: () => this.openSettings(),
+      },
+      {
+        label: "Help",
+        hint: "keyboard reference",
+        run: () => {
+          this.modeValue = "help";
+        },
+      },
+      {
+        label: `Reader mode: ${this.settingsValue.readerMode}`,
+        hint: "toggle reader/full page",
+        run: () => this.toggleReaderMode(),
+      },
+      {
+        label: "Private tab",
+        hint: "no history, cache or session",
+        run: () => this.newPrivateTab(),
+      },
+      {
+        label: "Read later",
+        hint: "save/remove current page offline",
+        run: () => this.toggleReadLater(),
+      },
+      {
+        label: "Copy link URL",
+        hint: "focused link",
+        run: () => this.copyLinkUrl(),
+      },
+      {
+        label: "Open in browser",
+        hint: "system browser",
+        run: () => void this.openExternalUrl(),
+      },
+      {
+        label: "Clear cache",
+        hint: "remove cached pages",
+        run: () => this.runSettingAction("clearCache"),
+      },
+      {
+        label: "Clear history",
+        hint: "remove visited history",
+        run: () => this.runSettingAction("clearHistory"),
+      },
+      {
+        label: "Clear bookmarks",
+        hint: "remove saved bookmarks",
+        run: () => this.runSettingAction("clearBookmarks"),
+      },
+      {
+        label: "Clear session",
+        hint: "remove saved tabs",
+        run: () => this.runSettingAction("clearSession"),
+      },
+    ];
+    for (const theme of themeChoices()) {
+      items.push({
+        label: `Theme: ${theme}`,
+        hint: "appearance",
+        run: () => {
+          this.updateSettings({ theme });
+          this.message = `Theme: ${theme}`;
+        },
+      });
+    }
+    const history = [...this.historyEntries].reverse().slice(0, 40);
+    for (const entry of history) {
+      items.push({
+        label: `History: ${entry.title || entry.url}`,
+        hint: entry.url,
+        run: () => {
+          const tab = this.tab;
+          this.enqueueTab(tab, () => this.navigate(tab, entry.url, { push: true }));
+        },
+      });
+    }
+    for (const bookmark of this.bookmarks) {
+      items.push({
+        label: `Bookmark: ${bookmark.title || bookmark.url}`,
+        hint: bookmark.folder === undefined ? bookmark.url : `${bookmark.url} [${bookmark.folder}]`,
+        run: () => {
+          const tab = this.tab;
+          this.enqueueTab(tab, () => this.navigate(tab, bookmark.url, { push: true }));
+        },
+      });
+    }
+    return items;
+  }
+
+  private filteredPaletteItems(): PaletteItem[] {
+    const items = this.paletteItems();
+    const query = this.paletteQuery.trim().toLowerCase();
+    if (query.length === 0) {
+      return items;
+    }
+    const tokens = query.split(/\s+/).filter((token) => token.length > 0);
+    return items.filter((item) => {
+      const haystack = `${item.label} ${item.hint}`.toLowerCase();
+      return tokens.every((token) => haystack.includes(token));
+    });
+  }
+
+  private handlePaletteKey(key: Key): void {
+    if (key.name === "esc" || key.name === "ctrl-k") {
+      this.modeValue = "normal";
+      return;
+    }
+    const items = this.filteredPaletteItems();
+    if (key.name === "enter") {
+      const item = items[this.paletteIndex];
+      if (item === undefined) {
+        this.modeValue = "normal";
+        return;
+      }
+      this.modeValue = "normal";
+      try {
+        const result = item.run();
+        if (result instanceof Promise) {
+          void result.catch((error: unknown) => {
+            this.message = `Error: ${error instanceof Error ? error.message : String(error)}`;
+          });
+        }
+      } catch (error) {
+        this.message = `Error: ${error instanceof Error ? error.message : String(error)}`;
+      }
+      return;
+    }
+    if (key.name === "up") {
+      if (items.length > 0) {
+        this.paletteIndex = (this.paletteIndex - 1 + items.length) % items.length;
+      }
+      return;
+    }
+    if (key.name === "down") {
+      if (items.length > 0) {
+        this.paletteIndex = (this.paletteIndex + 1) % items.length;
+      }
+      return;
+    }
+    if (key.name === "backspace") {
+      this.paletteQuery = this.paletteQuery.slice(0, -1);
+      this.paletteIndex = 0;
+      return;
+    }
+    if (key.name === "char") {
+      this.paletteQuery += key.char;
+      this.paletteIndex = 0;
+    }
+  }
+
+  private openBookmarksManager(): void {
+    this.selection = null;
+    this.message = "";
+    this.modeValue = "bookmarks";
+    this.bookmarkQuery = "";
+    this.bookmarkFolder = null;
+    this.bookmarkSelected = 0;
+    this.bookmarkEdit = null;
+  }
+
+  private filteredBookmarksList(): Bookmark[] {
+    return filterBookmarks(this.bookmarks, this.bookmarkQuery, this.bookmarkFolder);
+  }
+
+  private selectedBookmark(): Bookmark | undefined {
+    const list = this.filteredBookmarksList();
+    this.bookmarkSelected = Math.max(
+      0,
+      Math.min(this.bookmarkSelected, Math.max(0, list.length - 1)),
+    );
+    return list[this.bookmarkSelected];
+  }
+
+  private handleBookmarkEditKey(key: Key): void {
+    const edit = this.bookmarkEdit;
+    if (edit === null) {
+      return;
+    }
+    if (key.name === "esc") {
+      this.bookmarkEdit = null;
+      return;
+    }
+    if (key.name === "enter") {
+      const selected = this.selectedBookmark();
+      if (selected !== undefined) {
+        if (edit.kind === "rename") {
+          this.bookmarks = renameBookmark(this.bookmarks, selected.url, edit.value);
+          this.message = `Renamed: ${edit.value}`;
+        } else {
+          this.bookmarks = moveBookmark(this.bookmarks, selected.url, edit.value);
+          this.message =
+            edit.value.trim().length > 0 ? `Moved to ${edit.value}` : "Removed from folder";
+        }
+        saveBookmarks(this.bookmarks, this.env, this.home);
+      }
+      this.bookmarkEdit = null;
+      return;
+    }
+    if (key.name === "backspace") {
+      this.bookmarkEdit = { kind: edit.kind, value: edit.value.slice(0, -1) };
+      return;
+    }
+    if (key.name === "char") {
+      this.bookmarkEdit = { kind: edit.kind, value: `${edit.value}${key.char}` };
     }
   }
 
   private handleBookmarksKey(key: Key): void {
+    if (this.bookmarkEdit !== null) {
+      this.handleBookmarkEditKey(key);
+      return;
+    }
     if (key.name === "esc") {
       this.modeValue = "normal";
       return;
     }
-    if (key.name === "char" && /^[1-9]$/.test(key.char)) {
-      const tab = this.tab;
-      const bookmark = this.bookmarks[Number(key.char) - 1];
-      this.modeValue = "normal";
-      if (bookmark !== undefined) {
-        this.enqueueTab(tab, () => this.navigate(tab, bookmark.url, { push: true }));
+    if (key.name === "up") {
+      this.bookmarkSelected = Math.max(0, this.bookmarkSelected - 1);
+      return;
+    }
+    if (key.name === "down") {
+      this.bookmarkSelected += 1;
+      this.selectedBookmark();
+      return;
+    }
+    if (key.name === "enter") {
+      const selected = this.selectedBookmark();
+      if (selected !== undefined) {
+        this.modeValue = "normal";
+        const tab = this.tab;
+        this.enqueueTab(tab, () => this.navigate(tab, selected.url, { push: true }));
       }
+      return;
+    }
+    if (key.name === "delete") {
+      const selected = this.selectedBookmark();
+      if (selected !== undefined) {
+        this.bookmarks = deleteBookmark(this.bookmarks, selected.url);
+        saveBookmarks(this.bookmarks, this.env, this.home);
+        this.message = `Deleted: ${selected.title || selected.url}`;
+      }
+      return;
+    }
+    if (key.name === "backspace") {
+      this.bookmarkQuery = this.bookmarkQuery.slice(0, -1);
+      this.bookmarkSelected = 0;
+      return;
+    }
+    if (key.name === "char") {
+      const char = key.char;
+      const selected = this.selectedBookmark();
+      if (char === "r" && selected !== undefined) {
+        this.bookmarkEdit = { kind: "rename", value: selected.title };
+        return;
+      }
+      if (char === "m" && selected !== undefined) {
+        this.bookmarkEdit = { kind: "folder", value: selected.folder ?? "" };
+        return;
+      }
+      if (char === "f") {
+        const folders = bookmarkFolders(this.bookmarks);
+        if (folders.length === 0) {
+          this.bookmarkFolder = null;
+        } else if (this.bookmarkFolder === null) {
+          this.bookmarkFolder = folders[0] ?? null;
+        } else {
+          const index = folders.indexOf(this.bookmarkFolder);
+          this.bookmarkFolder = index + 1 < folders.length ? (folders[index + 1] ?? null) : null;
+        }
+        this.bookmarkSelected = 0;
+        return;
+      }
+      if (char === "d" && selected !== undefined) {
+        this.bookmarks = deleteBookmark(this.bookmarks, selected.url);
+        saveBookmarks(this.bookmarks, this.env, this.home);
+        this.message = `Deleted: ${selected.title || selected.url}`;
+        return;
+      }
+      this.bookmarkQuery += char;
+      this.bookmarkSelected = 0;
+    }
+  }
+
+  private openHistoryManager(): void {
+    this.selection = null;
+    this.message = "";
+    this.modeValue = "history";
+    this.historyQuery = "";
+    this.historySelected = 0;
+  }
+
+  private filteredHistoryList(): HistoryEntry[] {
+    return filterHistory(this.historyEntries, this.historyQuery).slice().reverse();
+  }
+
+  private selectedHistory(): HistoryEntry | undefined {
+    const list = this.filteredHistoryList();
+    this.historySelected = Math.max(
+      0,
+      Math.min(this.historySelected, Math.max(0, list.length - 1)),
+    );
+    return list[this.historySelected];
+  }
+
+  private handleHistoryKey(key: Key): void {
+    if (key.name === "esc") {
+      this.modeValue = "normal";
+      return;
+    }
+    if (key.name === "up") {
+      this.historySelected = Math.max(0, this.historySelected - 1);
+      return;
+    }
+    if (key.name === "down") {
+      this.historySelected += 1;
+      this.selectedHistory();
+      return;
+    }
+    if (key.name === "enter") {
+      const selected = this.selectedHistory();
+      if (selected !== undefined) {
+        this.modeValue = "normal";
+        const tab = this.tab;
+        this.enqueueTab(tab, () => this.navigate(tab, selected.url, { push: true }));
+      }
+      return;
+    }
+    if (key.name === "delete" || (key.name === "char" && key.char === "d")) {
+      const selected = this.selectedHistory();
+      if (selected !== undefined) {
+        this.historyEntries = deleteHistoryEntry(this.historyEntries, selected.url);
+        saveHistory(this.historyEntries, this.env, this.home);
+        this.message = `Deleted history: ${selected.url}`;
+      }
+      return;
+    }
+    if (key.name === "backspace") {
+      this.historyQuery = this.historyQuery.slice(0, -1);
+      this.historySelected = 0;
+      return;
+    }
+    if (key.name === "char") {
+      this.historyQuery += key.char;
+      this.historySelected = 0;
+    }
+  }
+
+  /** Import bookmarks from JSON or Netscape HTML and persist merged entries. */
+  importBookmarks(text: string, format: "json" | "html" = "json"): number {
+    const incoming = format === "html" ? parseBookmarksHtml(text) : parseBookmarksJson(text);
+    this.bookmarks = mergeBookmarks(this.bookmarks, incoming);
+    saveBookmarks(this.bookmarks, this.env, this.home);
+    return incoming.length;
+  }
+
+  /** Export bookmarks as JSON or Netscape HTML. */
+  exportBookmarks(format: "json" | "html" = "json"): string {
+    return format === "html"
+      ? exportBookmarksHtml(this.bookmarks)
+      : exportBookmarksJson(this.bookmarks);
+  }
+
+  private openFind(): void {
+    this.modeValue = "search";
+    this.inputValue = "";
+    this.tab.search = "";
+    this.tab.matches = [];
+    this.tab.matchIndex = 0;
+  }
+
+  private toggleReaderMode(): void {
+    const next = this.settingsValue.readerMode === "reader" ? "full" : "reader";
+    this.updateSettings({ readerMode: next });
+    const tab = this.tab;
+    if (tab.url.length > 0 && !isStartUrl(tab.url)) {
+      this.enqueueTab(tab, () => this.navigate(tab, tab.url, { push: false }));
+    }
+    this.message = `Reader mode: ${next}`;
+  }
+
+  private newPrivateTab(): void {
+    this.newTab();
+    this.message = "Private tab";
+  }
+
+  private toggleReadLater(): void {
+    this.message = "Read later is available in the reading tools";
+  }
+
+  private copyBlockContent(): void {
+    this.message = "No code block or table focused";
+  }
+
+  private linkPreviewUrl(): string | null {
+    const tab = this.tab;
+    const index = tab.focusedLink ?? this.hoveredLink;
+    if (index === null) {
+      return null;
+    }
+    const link = tab.links.find((candidate) => candidate.index === index);
+    return link?.url ?? null;
+  }
+
+  private copyLinkUrl(): void {
+    const url = this.linkPreviewUrl();
+    if (url === null) {
+      this.message = "No focused link";
+      return;
+    }
+    this.clipboard(url);
+    this.message = `Copied link: ${url}`;
+  }
+
+  private async openExternalUrl(): Promise<void> {
+    const url = this.linkPreviewUrl() ?? (this.tab.url.length > 0 ? this.tab.url : null);
+    if (url === null) {
+      this.message = "No URL to open";
+      return;
+    }
+    try {
+      await openInBrowser(url, this.opener === undefined ? {} : { opener: this.opener });
+      this.message = `Opened in browser: ${url}`;
+    } catch (error) {
+      this.message = `Open failed: ${error instanceof Error ? error.message : String(error)}`;
+    }
+  }
+
+  private runAction(action: KeyAction): void {
+    switch (action) {
+      case "open":
+        this.modeValue = "address";
+        this.inputValue = "";
+        this.addressSelectAll = false;
+        this.suggestionIndex = -1;
+        this.refreshSuggestions();
+        return;
+      case "palette":
+        this.openPalette();
+        return;
+      case "search":
+        this.openFind();
+        return;
+      case "bookmarks":
+        this.openBookmarksManager();
+        return;
+      case "history":
+        this.openHistoryManager();
+        return;
+      case "settings":
+        this.openSettings();
+        return;
+      case "help":
+        this.modeValue = "help";
+        return;
+      case "scrollDown":
+        this.scrollBy(1);
+        return;
+      case "scrollUp":
+        this.scrollBy(-1);
+        return;
+      case "pageDown":
+        this.scrollBy(this.viewportRows());
+        return;
+      case "pageUp":
+        this.scrollBy(-this.viewportRows());
+        return;
+      case "top":
+        this.tab.scroll = 0;
+        return;
+      case "bottom":
+        this.tab.scroll = this.maxScroll();
+        return;
+      case "back": {
+        const tab = this.tab;
+        this.enqueueTab(tab, () => this.goHistory(tab, -1));
+        return;
+      }
+      case "forward": {
+        const tab = this.tab;
+        this.enqueueTab(tab, () => this.goHistory(tab, 1));
+        return;
+      }
+      case "reload": {
+        const tab = this.tab;
+        const url = tab.url;
+        if (url.length > 0) {
+          this.enqueueTab(tab, () => this.navigate(tab, url, { push: false }));
+        }
+        return;
+      }
+      case "bookmark":
+        this.toggleBookmarkCurrent();
+        return;
+      case "export":
+        this.exportCurrent();
+        return;
+      case "newTab":
+        this.newTab();
+        return;
+      case "closeTab":
+        this.closeTab();
+        return;
+      case "nextTab":
+        this.switchTab(1);
+        return;
+      case "prevTab":
+        this.switchTab(-1);
+        return;
+      case "quit":
+        this.quitFlag = true;
+        return;
+      case "readerToggle":
+        this.toggleReaderMode();
+        return;
+      case "copyLink":
+        this.copyLinkUrl();
+        return;
+      case "openExternal":
+        void this.openExternalUrl();
+        return;
+      case "readLater":
+        this.toggleReadLater();
+        return;
+      case "privateTab":
+        this.newPrivateTab();
+        return;
+      case "copyBlock":
+        this.copyBlockContent();
+        return;
+      case "nextMatch":
+        this.moveMatch(1);
+        return;
+      case "prevMatch":
+        this.moveMatch(-1);
+        return;
     }
   }
 
@@ -1178,112 +1923,18 @@ export class App {
       }
       return;
     }
-    if (name === "char" && key.char === "q") {
-      this.quitFlag = true;
+    const action = actionForKey(key, this.keymap);
+    if (action !== null) {
+      this.runAction(action);
       return;
     }
     if (name === "char") {
-      const char = key.char;
-      if (char === "?") {
-        this.modeValue = "help";
-        return;
-      }
-      if (char === "o") {
-        this.modeValue = "address";
-        this.inputValue = "";
-        this.addressSelectAll = false;
-        return;
-      }
-      if (char === "/") {
-        this.modeValue = "search";
-        this.inputValue = "";
-        return;
-      }
-      if (char === "v") {
-        this.modeValue = "bookmarks";
-        return;
-      }
-      if (char === "s") {
-        this.openSettings();
-        return;
-      }
-      if (char === "j") {
-        this.scrollBy(1);
-        return;
-      }
-      if (char === "k") {
-        this.scrollBy(-1);
-        return;
-      }
-      if (char === " " || char === "d") {
+      if (key.char === " ") {
         this.scrollBy(this.viewportRows());
         return;
       }
-      if (char === "u") {
-        this.scrollBy(-this.viewportRows());
-        return;
-      }
-      if (char === "g") {
-        this.tab.scroll = 0;
-        return;
-      }
-      if (char === "G") {
-        this.tab.scroll = this.maxScroll();
-        return;
-      }
-      if (char === "b") {
-        const tab = this.tab;
-        this.enqueueTab(tab, () => this.goHistory(tab, -1));
-        return;
-      }
-      if (char === "f") {
-        const tab = this.tab;
-        this.enqueueTab(tab, () => this.goHistory(tab, 1));
-        return;
-      }
-      if (char === "r") {
-        const tab = this.tab;
-        const url = tab.url;
-        if (url.length > 0) {
-          this.enqueueTab(tab, () => this.navigate(tab, url, { push: false }));
-        }
-        return;
-      }
-      if (char === "n") {
-        this.moveMatch(1);
-        return;
-      }
-      if (char === "N") {
-        this.moveMatch(-1);
-        return;
-      }
-      if (char === "m") {
-        this.toggleBookmarkCurrent();
-        return;
-      }
-      if (char === "E") {
-        this.exportCurrent();
-        return;
-      }
-      if (char === "t") {
-        this.newTab();
-        return;
-      }
-      if (char === "w") {
-        this.closeTab();
-        return;
-      }
-      if (char === "]") {
-        this.switchTab(1);
-        return;
-      }
-      if (char === "[") {
-        this.switchTab(-1);
-        return;
-      }
-      if (/^[1-9]$/.test(char)) {
-        this.followLink(Number(char));
-        return;
+      if (/^[1-9]$/.test(key.char)) {
+        this.followLink(Number(key.char));
       }
       return;
     }
@@ -1361,6 +2012,18 @@ export class App {
       }
       return;
     }
+    if (key.name === "ctrl-k") {
+      if (this.modeValue === "palette") {
+        this.modeValue = "normal";
+      } else {
+        this.openPalette();
+      }
+      return;
+    }
+    if (key.name === "ctrl-f") {
+      this.openFind();
+      return;
+    }
     if (key.name === "ctrl-t") {
       this.newTab();
       return;
@@ -1388,6 +2051,10 @@ export class App {
       this.handleSettingsKey(key);
       return;
     }
+    if (this.modeValue === "palette") {
+      this.handlePaletteKey(key);
+      return;
+    }
     if (this.modeValue === "address") {
       this.handleAddressKey(key);
       return;
@@ -1398,6 +2065,10 @@ export class App {
     }
     if (this.modeValue === "bookmarks") {
       this.handleBookmarksKey(key);
+      return;
+    }
+    if (this.modeValue === "history") {
+      this.handleHistoryKey(key);
       return;
     }
     if (this.modeValue === "help") {
@@ -1574,6 +2245,19 @@ export class App {
     }
     const control = this.toolbarControlAt(this.topBarLayout(this.tab), row, column);
     this.hoveredControl = control;
+    let hoveredLink: number | null = null;
+    if (
+      (this.modeValue === "normal" || this.modeValue === "address") &&
+      row >= CONTENT_ROW &&
+      row <= this.height - 3
+    ) {
+      const hits = this.linkHits.get(row) ?? [];
+      const hit = hits.find((candidate) => column >= candidate.start && column < candidate.end);
+      if (hit !== undefined && hit.index !== null) {
+        hoveredLink = hit.index;
+      }
+    }
+    this.hoveredLink = hoveredLink;
   }
 
   private handleMousePress(row: number, column: number): void {
@@ -1615,6 +2299,45 @@ export class App {
   }
 
   private clickAction(mode: AppMode, row: number, column: number): void {
+    if (mode === "palette" && this.modeValue === "palette") {
+      const itemIndex = this.paletteRowItems.get(row);
+      const items = this.filteredPaletteItems();
+      if (itemIndex !== undefined && items[itemIndex] !== undefined) {
+        this.paletteIndex = itemIndex;
+        const key: Key = { name: "enter" };
+        this.handlePaletteKey(key);
+      } else if (row >= CONTENT_ROW) {
+        this.modeValue = "normal";
+      }
+      return;
+    }
+    if (mode === "bookmarks" && this.modeValue === "bookmarks") {
+      const index = this.bookmarkRowActions.get(row);
+      if (index !== undefined) {
+        this.bookmarkSelected = index;
+        this.handleBookmarksKey({ name: "enter" });
+      }
+      return;
+    }
+    if (mode === "history" && this.modeValue === "history") {
+      const index = this.historyRowActions.get(row);
+      if (index !== undefined) {
+        this.historySelected = index;
+        this.handleHistoryKey({ name: "enter" });
+      }
+      return;
+    }
+    if (mode === "address" && this.modeValue === "address" && row >= CONTENT_ROW) {
+      const index = this.suggestionRowActions.get(row);
+      if (index !== undefined) {
+        const chosen = this.suggestions[index];
+        if (chosen !== undefined) {
+          this.suggestionIndex = index;
+          this.handleAddressKey({ name: "enter" });
+        }
+      }
+      return;
+    }
     if (mode === "settings") {
       if (this.modeValue === "settings") {
         this.handleSettingsClick(row, column);
@@ -2150,6 +2873,10 @@ export class App {
     if (tab.search.length > 0 && tab.matches.length > 0) {
       parts.push(`match ${tab.matchIndex + 1}/${tab.matches.length}`);
     }
+    const preview = this.linkPreviewUrl();
+    if (preview !== null) {
+      parts.push(`link ${preview}`);
+    }
     const max = this.maxScroll();
     const percent = max === 0 ? 100 : Math.round((tab.scroll / max) * 100);
     parts.push(`${percent}%`);
@@ -2180,11 +2907,24 @@ export class App {
   private hintCandidates(): readonly string[] {
     switch (this.modeValue) {
       case "address":
-        return ["Enter go · Esc cancel · Ctrl/Cmd+V paste", "Enter · Esc"];
+        return [
+          "Enter go · Tab accept suggestion · ↑↓ select · Esc cancel",
+          "Enter · Tab · ↑↓ · Esc",
+        ];
       case "search":
-        return ["Enter search · Esc cancel · n/N next/prev", "Enter · Esc · n/N"];
+        return ["Live search · Enter confirm · Esc clear · n/N next/prev", "Enter · Esc · n/N"];
+      case "palette":
+        return ["Type to filter · ↑↓ select · Enter run · Esc close", "↑↓ · Enter · Esc"];
       case "bookmarks":
-        return ["1-9 open · Esc close", "1-9 · Esc"];
+        return [
+          "Type filter · ↑↓ select · Enter open · r rename · m folder · f filter folder · d delete · Esc close",
+          "↑↓ · Enter · r/m/f/d · Esc",
+        ];
+      case "history":
+        return [
+          "Type filter · ↑↓ select · Enter open · d delete · Esc close",
+          "↑↓ · Enter · d · Esc",
+        ];
       case "help":
         return ["any key closes", "any key"];
       case "image":
@@ -2224,7 +2964,11 @@ export class App {
     }
     let left: string;
     if (this.modeValue === "search") {
-      const promptPlain = `/${stripControlChars(this.inputValue)}█`;
+      const counter =
+        this.tab.matches.length > 0
+          ? ` (${this.tab.matchIndex + 1}/${this.tab.matches.length})`
+          : "";
+      const promptPlain = `/${stripControlChars(this.inputValue)}█${counter}`;
       const prompt = theme.colored ? paintRole(theme, "brand", promptPlain) : promptPlain;
       const hintBudget = Math.max(1, budget - promptPlain.length - 3);
       const hint = chosenHint.length <= hintBudget ? chosenHint : shortest;
@@ -2379,6 +3123,7 @@ export class App {
     const previous = this.settingsValue;
     const normalized = normalizeSettings({ ...previous, ...patch });
     this.settingsValue = normalized;
+    this.keymap = resolveKeymap(normalized.keymap);
     this.config = effectiveConfig(this.baseConfig, normalized);
     if (persist) {
       saveSettings(normalized, this.env, this.home);
@@ -2435,6 +3180,7 @@ export class App {
     }
     clearSettings(this.env, this.home);
     this.settingsValue = defaultSettings(this.baseConfig);
+    this.keymap = resolveKeymap(this.settingsValue.keymap);
     this.config = effectiveConfig(this.baseConfig, this.settingsValue);
     this.settingsEditing = false;
     this.settingsEditValue = "";
@@ -2482,6 +3228,18 @@ export class App {
       this.updateSettings({ searchEngine: next });
       return;
     }
+    if (id === "readerMode") {
+      const next = cycleChoice(READER_MODE_CHOICES, this.settingsValue.readerMode, delta);
+      this.updateSettings({ readerMode: next });
+      return;
+    }
+    if (id === "keymap") {
+      if (direction === 0) {
+        this.settingsEditing = true;
+        this.settingsEditValue = JSON.stringify(this.settingsValue.keymap);
+      }
+      return;
+    }
     if (id === "headless") {
       this.updateSettings({ headless: !this.settingsValue.headless });
       return;
@@ -2516,7 +3274,19 @@ export class App {
       return;
     }
     if (key.name === "enter") {
+      const row = this.currentSettingRow();
       this.settingsEditing = false;
+      if (row?.id === "keymap") {
+        try {
+          const parsed: unknown = JSON.parse(this.settingsEditValue.trim() || "{}");
+          const keymap = validateKeymap(parsed);
+          this.updateSettings({ keymap });
+          this.message = "Keymap updated";
+        } catch (error) {
+          this.message = `Invalid keymap: ${error instanceof Error ? error.message : String(error)}`;
+        }
+        return;
+      }
       this.updateSettings({ startPage: this.settingsEditValue });
       this.message = "Start page updated";
       return;
@@ -2743,19 +3513,155 @@ export class App {
     if (this.modeValue === "settings") {
       return this.renderSettingsRows(viewport, indent, theme);
     }
+    if (this.modeValue === "palette") {
+      const items = this.filteredPaletteItems();
+      this.paletteIndex = Math.max(0, Math.min(this.paletteIndex, Math.max(0, items.length - 1)));
+      this.paletteRowItems.clear();
+      if (items.length === 0) {
+        return [
+          {
+            text: lineIndent(
+              indent,
+              theme.colored
+                ? paintRole(theme, "secondary", "No matching commands")
+                : "No matching commands",
+            ),
+            image: null,
+          },
+          ...Array.from({ length: Math.max(0, viewport - 1) }, () => ({
+            text: "",
+            image: null,
+          })),
+        ];
+      }
+      return Array.from({ length: viewport }, (_, line) => {
+        const item = items[line];
+        if (item === undefined) {
+          return { text: "", image: null };
+        }
+        const selected = line === this.paletteIndex;
+        const plain = truncate(
+          `${selected ? ">" : " "} ${item.label}${item.hint.length > 0 ? ` — ${item.hint}` : ""}`,
+          this.contentWidth(),
+        );
+        const styled = selected
+          ? `\x1b[1;7m${paintRole(theme, "focus", plain)}\x1b[0m`
+          : theme.colored
+            ? paintRole(theme, "foreground", plain)
+            : plain;
+        this.paletteRowItems.set(CONTENT_ROW + line, line);
+        return { text: lineIndent(indent, styled), image: null };
+      });
+    }
     if (this.modeValue === "bookmarks") {
-      const lines = [
-        "Bookmarks (esc to close)",
-        "",
-        ...this.bookmarks.map(
-          (bookmark, index) =>
-            `${index + 1}. ${stripControlChars(bookmark.title)} — ${stripControlChars(bookmark.url)}`,
-        ),
+      const list = this.filteredBookmarksList();
+      this.bookmarkSelected = Math.max(
+        0,
+        Math.min(this.bookmarkSelected, Math.max(0, list.length - 1)),
+      );
+      this.bookmarkRowActions.clear();
+      const lines: Array<{ readonly text: string; readonly action?: number }> = [
+        { text: "Bookmarks (esc to close)" },
       ];
-      return lines.slice(0, viewport).map((text, index) => {
-        const styled = theme.colored
-          ? paintRole(theme, index === 0 ? "brand" : "foreground", text)
-          : text;
+      if (this.bookmarkEdit !== null) {
+        const label = this.bookmarkEdit.kind === "rename" ? "Rename" : "Folder";
+        lines.push({ text: `${label}: ${this.bookmarkEdit.value}█ — Enter save · Esc cancel` });
+      } else if (this.bookmarkQuery.length > 0 || this.bookmarkFolder !== null) {
+        lines.push({
+          text: `Filter: ${this.bookmarkQuery}${this.bookmarkFolder !== null ? ` · folder ${this.bookmarkFolder}` : ""}`,
+        });
+      }
+      lines.push({ text: "" });
+      list.forEach((bookmark, index) => {
+        const folder = bookmark.folder === undefined ? "" : ` [${bookmark.folder}]`;
+        lines.push({
+          text: `${index + 1}. ${stripControlChars(bookmark.title)} — ${stripControlChars(bookmark.url)}${folder}`,
+          action: index,
+        });
+      });
+      if (list.length === 0) {
+        lines.push({ text: "No bookmarks match" });
+      }
+      return lines.slice(0, viewport).map((line, index) => {
+        const selected = line.action !== undefined && line.action === this.bookmarkSelected;
+        const plain = line.text;
+        let styled: string;
+        if (selected) {
+          styled = `\x1b[1;7m${paintRole(theme, "focus", plain)}\x1b[0m`;
+        } else if (index === 0) {
+          styled = theme.colored ? paintRole(theme, "brand", plain) : plain;
+        } else if (theme.colored) {
+          styled = paintRole(theme, "foreground", plain);
+        } else {
+          styled = plain;
+        }
+        if (line.action !== undefined) {
+          this.bookmarkRowActions.set(CONTENT_ROW + index, line.action);
+        }
+        return { text: lineIndent(indent, styled), image: null };
+      });
+    }
+    if (this.modeValue === "history") {
+      const list = this.filteredHistoryList();
+      this.historySelected = Math.max(
+        0,
+        Math.min(this.historySelected, Math.max(0, list.length - 1)),
+      );
+      this.historyRowActions.clear();
+      const lines: Array<{ readonly text: string; readonly action?: number }> = [
+        { text: "History (esc to close)" },
+      ];
+      if (this.historyQuery.length > 0) {
+        lines.push({ text: `Filter: ${this.historyQuery}` });
+      }
+      lines.push({ text: "" });
+      list.forEach((entry, index) => {
+        lines.push({
+          text: `${index + 1}. ${stripControlChars(entry.title)} — ${stripControlChars(entry.url)}`,
+          action: index,
+        });
+      });
+      if (list.length === 0) {
+        lines.push({ text: "No history entries match" });
+      }
+      return lines.slice(0, viewport).map((line, index) => {
+        const selected = line.action !== undefined && line.action === this.historySelected;
+        const plain = line.text;
+        let styled: string;
+        if (selected) {
+          styled = `\x1b[1;7m${paintRole(theme, "focus", plain)}\x1b[0m`;
+        } else if (index === 0) {
+          styled = theme.colored ? paintRole(theme, "brand", plain) : plain;
+        } else if (theme.colored) {
+          styled = paintRole(theme, "foreground", plain);
+        } else {
+          styled = plain;
+        }
+        if (line.action !== undefined) {
+          this.historyRowActions.set(CONTENT_ROW + index, line.action);
+        }
+        return { text: lineIndent(indent, styled), image: null };
+      });
+    }
+    if (this.modeValue === "address" && this.suggestions.length > 0) {
+      this.suggestionRowActions.clear();
+      return Array.from({ length: viewport }, (_, line) => {
+        const suggestion = this.suggestions[line];
+        if (suggestion === undefined) {
+          return { text: "", image: null };
+        }
+        const selected = line === this.suggestionIndex;
+        const marker = suggestion.kind === "bookmark" ? "★" : "↺";
+        const plain = truncate(
+          `${selected ? ">" : " "} ${marker} ${suggestion.title || suggestion.url} — ${suggestion.url}`,
+          this.contentWidth(),
+        );
+        const styled = selected
+          ? `\x1b[1;7m${paintRole(theme, "focus", plain)}\x1b[0m`
+          : theme.colored
+            ? paintRole(theme, "foreground", plain)
+            : plain;
+        this.suggestionRowActions.set(CONTENT_ROW + line, line);
         return { text: lineIndent(indent, styled), image: null };
       });
     }

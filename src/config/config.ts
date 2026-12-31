@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import { validateKeymap } from "../tui/keymap.js";
 import { VERSION } from "../version.js";
 import { resolveConfigDir } from "./paths.js";
 
@@ -82,6 +83,7 @@ const ConfigFileSchema = SectionSchema.extend({
   userAgent: z.string().min(1).optional(),
   blocklist: z.array(z.string()).optional(),
   trackingParams: z.array(z.string()).optional(),
+  keymap: z.record(z.string(), z.string()).optional(),
 });
 
 export interface ScrynetConfig {
@@ -101,6 +103,7 @@ export interface ScrynetConfig {
   };
   readonly blocklist: readonly string[];
   readonly trackingParams: readonly string[];
+  readonly keymap: Record<string, string>;
 }
 
 export function defaultConfig(): ScrynetConfig {
@@ -111,6 +114,7 @@ export function defaultConfig(): ScrynetConfig {
     mirror: { enabled: true, baseUrl: "" },
     blocklist: [...BUILTIN_BLOCKLIST],
     trackingParams: [...BUILTIN_TRACKING_PARAMS],
+    keymap: {},
   };
 }
 
@@ -128,6 +132,7 @@ export function parseConfig(raw: unknown): ScrynetConfig {
     throw new Error(`Invalid config: ${formatIssues(result.error)}`);
   }
   const parsed = result.data;
+  const keymap = validateKeymap(parsed.keymap);
   return {
     userAgent: parsed.userAgent ?? base.userAgent,
     fetch: {
@@ -145,6 +150,7 @@ export function parseConfig(raw: unknown): ScrynetConfig {
     },
     blocklist: [...base.blocklist, ...(parsed.blocklist ?? [])],
     trackingParams: [...base.trackingParams, ...(parsed.trackingParams ?? [])],
+    keymap,
   };
 }
 

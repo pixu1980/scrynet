@@ -3,6 +3,7 @@ import type {
   ImageSetting,
   LineWidthSetting,
   RateLimitPreset,
+  ReaderModeSetting,
   SearchEngineSetting,
   SettingsState,
   TimeoutPreset,
@@ -12,6 +13,7 @@ import {
   IMAGE_CHOICES,
   LINE_WIDTH_CHOICES,
   RATE_LIMIT_CHOICES,
+  READER_MODE_CHOICES,
   SEARCH_ENGINE_CHOICES,
   TIMEOUT_CHOICES,
 } from "../state/state.js";
@@ -27,6 +29,8 @@ export type SettingId =
   | "restoreSession"
   | "startPage"
   | "searchEngine"
+  | "readerMode"
+  | "keymap"
   | "headless"
   | "mirror"
   | "timeoutPreset"
@@ -176,6 +180,23 @@ export function settingsRows(
       "remove settings file and restore defaults",
       "action",
     ),
+    row(
+      "Reading",
+      "readerMode",
+      "Reader mode",
+      s.readerMode,
+      "reader (Readability) or full (pruned main container)",
+      "cycle",
+      READER_MODE_CHOICES,
+    ),
+    row(
+      "Reading",
+      "keymap",
+      "Keymap overrides",
+      Object.keys(s.keymap).length === 0 ? "defaults" : JSON.stringify(s.keymap),
+      "JSON action-to-key overrides (Enter to edit)",
+      "text",
+    ),
   ];
   return rows;
 }
@@ -217,7 +238,7 @@ export function formatSettingRow(setting: SettingRow, editing: boolean, editValu
   if (setting.kind === "action") {
     return `${setting.label} — ${setting.description}`;
   }
-  if (setting.id === "startPage" && editing) {
+  if ((setting.id === "startPage" || setting.id === "keymap") && editing) {
     return `${setting.label}: ${editValue}█ — Enter save · Esc cancel`;
   }
   return `${setting.label}: ${setting.value} — ${setting.description}`;
@@ -228,6 +249,7 @@ export type {
   ImageSetting,
   LineWidthSetting,
   RateLimitPreset,
+  ReaderModeSetting,
   SearchEngineSetting,
   TimeoutPreset,
 };

@@ -5,6 +5,7 @@ import { defaultConfig, type ScrynetConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
 import { stripControlChars } from "../sanitize.js";
 import { isThemeName, type ThemeName } from "../theme.js";
+import { normalizeKeymap } from "../tui/keymap.js";
 
 export interface HistoryEntry {
   readonly url: string;
@@ -15,6 +16,7 @@ export interface HistoryEntry {
 export interface Bookmark {
   readonly url: string;
   readonly title: string;
+  readonly folder?: string;
 }
 
 export interface SessionTab {
@@ -143,7 +145,15 @@ function parseBookmarks(raw: unknown): Bookmark[] {
   const bookmarks: Bookmark[] = [];
   for (const item of raw) {
     if (isRecord(item) && typeof item.url === "string" && typeof item.title === "string") {
-      bookmarks.push({ url: stripControlChars(item.url), title: stripControlChars(item.title) });
+      const folder =
+        typeof item.folder === "string" && item.folder.trim().length > 0
+          ? stripControlChars(item.folder.trim())
+          : undefined;
+      bookmarks.push({
+        url: stripControlChars(item.url),
+        title: stripControlChars(item.title),
+        ...(folder === undefined ? {} : { folder }),
+      });
     }
   }
   return bookmarks;
@@ -165,6 +175,9 @@ export function saveBookmarks(
     ...bookmark,
     url: stripControlChars(bookmark.url),
     title: stripControlChars(bookmark.title),
+    ...(bookmark.folder === undefined || bookmark.folder.trim().length === 0
+      ? {}
+      : { folder: stripControlChars(bookmark.folder.trim()) }),
   }));
   saveState(env, home, "bookmarks.json", safe);
 }
@@ -175,6 +188,211 @@ export function toggleBookmark(bookmarks: readonly Bookmark[], entry: Bookmark):
     return bookmarks.filter((bookmark) => bookmark.url !== entry.url);
   }
   return [...bookmarks, entry];
+}
+
+export function renameBookmark(
+  bookmarks: readonly Bookmark[],
+  url: string,
+  title: string,
+): Bookmark[] {
+  const clean = stripControlChars(title.trim());
+  return bookmarks.map((bookmark) =>
+    bookmark.url === url
+      ? { ...bookmark, title: clean.length > 0 ? clean : bookmark.title }
+      : bookmark,
+  );
+}
+
+export function moveBookmark(
+  bookmarks: readonly Bookmark[],
+  url: string,
+  folder: string | null,
+): Bookmark[] {
+  const clean = folder === null ? "" : stripControlChars(folder.trim());
+  return bookmarks.map((bookmark) => {
+    if (bookmark.url !== url) {
+      return bookmark;
+    }
+    const { folder: _old, ...rest } = bookmark;
+    return clean.length > 0 ? { ...rest, folder: clean } : rest;
+  });
+}
+
+export function deleteBookmark(bookmarks: readonly Bookmark[], url: string): Bookmark[] {
+  return bookmarks.filter((bookmark) => bookmark.url !== url);
+}
+
+export function bookmarkFolders(bookmarks: readonly Bookmark[]): string[] {
+  const folders = new Set<string>();
+  for (const bookmark of bookmarks) {
+    if (bookmark.folder !== undefined && bookmark.folder.length > 0) {
+      folders.add(bookmark.folder);
+    }
+  }
+  return [...folders].sort((a, b) => a.localeCompare(b));
+}
+
+export function filterBookmarks(
+  bookmarks: readonly Bookmark[],
+  query: string,
+  folder: string | null = null,
+): Bookmark[] {
+  const needle = query.trim().toLowerCase();
+  return bookmarks.filter((bookmark) => {
+    if (folder !== null && (bookmark.folder ?? "") !== folder) {
+      return false;
+    }
+    if (needle.length === 0) {
+      return true;
+    }
+    return (
+      bookmark.url.toLowerCase().includes(needle) ||
+      bookmark.title.toLowerCase().includes(needle) ||
+      (bookmark.folder ?? "").toLowerCase().includes(needle)
+    );
+  });
+}
+
+export function mergeBookmarks(
+  existing: readonly Bookmark[],
+  incoming: readonly Bookmark[],
+): Bookmark[] {
+  const result = [...existing];
+  for (const entry of incoming) {
+    const index = result.findIndex((bookmark) => bookmark.url === entry.url);
+    if (index < 0) {
+      result.push(entry);
+    } else {
+      const current = result[index];
+      if (current !== undefined) {
+        result[index] = {
+          ...current,
+          title: entry.title.length > 0 ? entry.title : current.title,
+          ...(entry.folder === undefined ? {} : { folder: entry.folder }),
+        };
+      }
+    }
+  }
+  return result;
+}
+
+export function exportBookmarksJson(bookmarks: readonly Bookmark[]): string {
+  return JSON.stringify({ version: 1, bookmarks }, null, 2);
+}
+
+export function parseBookmarksJson(text: string): Bookmark[] {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw new Error("Invalid bookmarks JSON");
+  }
+  const list = Array.isArray(raw)
+    ? raw
+    : isRecord(raw) && Array.isArray(raw.bookmarks)
+      ? raw.bookmarks
+      : null;
+  if (list === null) {
+    throw new Error("Invalid bookmarks JSON");
+  }
+  return parseBookmarks(list);
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function decodeHtml(value: string): string {
+  return value
+    .replaceAll("&amp;", "&")
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">")
+    .replaceAll("&quot;", '"')
+    .replaceAll("&#39;", "'");
+}
+
+export function exportBookmarksHtml(bookmarks: readonly Bookmark[]): string {
+  const byFolder = new Map<string, Bookmark[]>();
+  for (const bookmark of bookmarks) {
+    const key = bookmark.folder ?? "";
+    const list = byFolder.get(key) ?? [];
+    list.push(bookmark);
+    byFolder.set(key, list);
+  }
+  const lines = [
+    "<!DOCTYPE NETSCAPE-Bookmark-file-1>",
+    '<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">',
+    "<TITLE>Bookmarks</TITLE>",
+    "<H1>Bookmarks</H1>",
+    "<DL><p>",
+  ];
+  const folderEntries = [...byFolder.entries()].sort(([a], [b]) => {
+    if (a === "") return -1;
+    if (b === "") return 1;
+    return a.localeCompare(b);
+  });
+  for (const [folder, entries] of folderEntries) {
+    if (folder.length > 0) {
+      lines.push(`  <DT><H3>${escapeHtml(folder)}</H3>`);
+      lines.push("  <DL><p>");
+    }
+    for (const bookmark of entries) {
+      lines.push(`    <DT><A HREF="${escapeHtml(bookmark.url)}">${escapeHtml(bookmark.title)}</A>`);
+    }
+    if (folder.length > 0) {
+      lines.push("  </DL><p>");
+    }
+  }
+  lines.push("</DL><p>");
+  return `${lines.join("\n")}\n`;
+}
+
+export function parseBookmarksHtml(text: string): Bookmark[] {
+  const bookmarks: Bookmark[] = [];
+  const folderStack: string[] = [];
+  const token =
+    /<DT><H3[^>]*>([\s\S]*?)<\/H3>|<A\s+[^>]*HREF=["']([^"']+)["'][^>]*>([\s\S]*?)<\/A>|<\/DL>/gi;
+  let match = token.exec(text);
+  while (match !== null) {
+    if (match[1] !== undefined) {
+      const folder = stripControlChars(decodeHtml(match[1].replace(/<[^>]+>/g, ""))).trim();
+      folderStack.push(folder);
+    } else if (match[2] !== undefined && match[3] !== undefined) {
+      const url = stripControlChars(decodeHtml(match[2])).trim();
+      const title = stripControlChars(decodeHtml(match[3].replace(/<[^>]+>/g, ""))).trim();
+      if (/^https?:\/\//i.test(url)) {
+        const folder = folderStack[folderStack.length - 1];
+        bookmarks.push({
+          url,
+          title: title.length > 0 ? title : url,
+          ...(folder !== undefined && folder.length > 0 ? { folder } : {}),
+        });
+      }
+    } else {
+      folderStack.pop();
+    }
+    match = token.exec(text);
+  }
+  return bookmarks;
+}
+
+export function filterHistory(entries: readonly HistoryEntry[], query: string): HistoryEntry[] {
+  const needle = query.trim().toLowerCase();
+  if (needle.length === 0) {
+    return [...entries];
+  }
+  return entries.filter(
+    (entry) =>
+      entry.url.toLowerCase().includes(needle) || entry.title.toLowerCase().includes(needle),
+  );
+}
+
+export function deleteHistoryEntry(entries: readonly HistoryEntry[], url: string): HistoryEntry[] {
+  return entries.filter((entry) => entry.url !== url);
 }
 
 function parseSession(raw: unknown): SessionState {
@@ -244,6 +462,8 @@ export type TimeoutPreset = (typeof TIMEOUT_CHOICES)[number];
 export const RATE_LIMIT_CHOICES = ["off", "250ms", "500ms", "1s"] as const;
 export type RateLimitPreset = (typeof RATE_LIMIT_CHOICES)[number];
 export const CACHE_TTL_CHOICES = ["off", "15m", "1h", "24h"] as const;
+export const READER_MODE_CHOICES = ["reader", "full"] as const;
+export type ReaderModeSetting = (typeof READER_MODE_CHOICES)[number];
 export type CacheTtlPreset = (typeof CACHE_TTL_CHOICES)[number];
 
 export const TIMEOUT_MS: Record<TimeoutPreset, number> = {
@@ -278,6 +498,8 @@ export interface SettingsState {
   readonly timeoutPreset: TimeoutPreset;
   readonly rateLimitPreset: RateLimitPreset;
   readonly cacheTtlPreset: CacheTtlPreset;
+  readonly readerMode: ReaderModeSetting;
+  readonly keymap: Record<string, string>;
 }
 
 function nearestChoice<T extends string | number>(
@@ -314,8 +536,12 @@ function cacheTtlPresetFor(seconds: number): CacheTtlPreset {
 
 function normalizeStartPage(raw: string): string {
   const trimmed = raw.trim();
-  if (trimmed.length === 0 || trimmed.toLowerCase() === "blank") {
+  const lower = trimmed.toLowerCase();
+  if (trimmed.length === 0 || lower === "blank") {
     return "blank";
+  }
+  if (lower === "start" || lower === "scrynet://start" || lower === "about:start") {
+    return "start";
   }
   try {
     const candidate = /^[a-z][a-z0-9+.-]*:/i.test(trimmed) ? trimmed : `https://${trimmed}`;
@@ -343,6 +569,8 @@ export function defaultSettings(config: ScrynetConfig = defaultConfig()): Settin
     timeoutPreset: timeoutPresetFor(config.fetch.timeoutMs),
     rateLimitPreset: rateLimitPresetFor(config.fetch.rateLimitPerHostMs),
     cacheTtlPreset: cacheTtlPresetFor(config.fetch.cacheTtlSeconds),
+    readerMode: "reader",
+    keymap: { ...config.keymap },
   };
 }
 
@@ -373,6 +601,8 @@ function parseSettings(raw: unknown, config: ScrynetConfig): SettingsState {
     timeoutPreset: oneOf(raw.timeoutPreset, TIMEOUT_CHOICES, base.timeoutPreset),
     rateLimitPreset: oneOf(raw.rateLimitPreset, RATE_LIMIT_CHOICES, base.rateLimitPreset),
     cacheTtlPreset: oneOf(raw.cacheTtlPreset, CACHE_TTL_CHOICES, base.cacheTtlPreset),
+    readerMode: oneOf(raw.readerMode, READER_MODE_CHOICES, base.readerMode),
+    keymap: raw.keymap === undefined ? { ...base.keymap } : normalizeKeymap(raw.keymap),
   };
 }
 

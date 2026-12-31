@@ -19,6 +19,8 @@ export type KeyName =
   | "ctrl-w"
   | "ctrl-l"
   | "ctrl-r"
+  | "ctrl-f"
+  | "ctrl-k"
   | "ctrl-v"
   | "cmd-c"
   | "cmd-v";
@@ -65,6 +67,8 @@ const CONTROL_KEYS: Record<string, KeyName> = {
   "\x17": "ctrl-w",
   "\x0c": "ctrl-l",
   "\x12": "ctrl-r",
+  "\x06": "ctrl-f",
+  "\x0b": "ctrl-k",
 };
 
 const ESC = "\x1b";
@@ -239,6 +243,8 @@ function readCsiU(rest: string): CsiUKey | null {
       119: "ctrl-w",
       108: "ctrl-l",
       114: "ctrl-r",
+      102: "ctrl-f",
+      107: "ctrl-k",
     };
     const name = map[code];
     return { key: name === undefined ? { name: "esc" } : { name }, length };
